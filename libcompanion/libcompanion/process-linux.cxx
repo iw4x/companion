@@ -285,6 +285,9 @@ namespace companion
   // anyway (see read_record()).
   //
   static process_id
+  root_wineserver (int root, const char* prefix) noexcept;
+
+  static process_id
   read_wineserver (process_id p, const char* prefix) noexcept
   {
     LIBCOMPANION_PRE (prefix != nullptr && prefix[0] == '/');
@@ -292,17 +295,25 @@ namespace companion
     auto_fd d (open (format_proc (root_format, p).data (),
                      O_PATH | O_DIRECTORY | O_CLOEXEC));
 
-    if (d.fd == -1)
-      return process_id (0);
+    return d.fd != -1 ? root_wineserver (d.fd, prefix) : process_id (0);
+  }
+
+  // Look up the prefix's wineserver with both paths resolved in the root
+  // directory (see read_wineserver()).
+  //
+  static process_id
+  root_wineserver (int root, const char* prefix) noexcept
+  {
+    LIBCOMPANION_PRE (root != -1 && prefix != nullptr && prefix[0] == '/');
 
     struct stat s;
 
-    if (fstatat (d.fd, prefix + 1, &s, 0) != 0 || !S_ISDIR (s.st_mode))
+    if (fstatat (root, prefix + 1, &s, 0) != 0 || !S_ISDIR (s.st_mode))
       return process_id (0);
 
     uid_t u (geteuid ());
 
-    auto_fd f (openat (d.fd,
+    auto_fd f (openat (root,
                        format_server (u, s.st_dev, s.st_ino).data (),
                        O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
 
@@ -349,11 +360,157 @@ namespace companion
     return read_all (f.fd, b);
   }
 
+  // Steam library list, relative to the Steam root directory, and the room
+  // that we give it. The list is a VDF file with an entry per library, a
+  // few hundred bytes each.
+  //
+  static constexpr const char* library_list ("steamapps/libraryfolders.vdf");
+  static constexpr size_t      library_list_capacity (16384);
+
+  // Path of a Wine prefix in a library (see process_source).
+  //
+  static constexpr const char* compat_format ("/steamapps/compatdata/%u/pfx");
+
+  static constexpr size_t compat_path_capacity (4096);
+
+  // Write the Steam root directory with a trailing slash to the buffer and
+  // return its length or 0 if it doesn't fit. The Steam executable is in a
+  // subdirectory of the root (ubuntu12_32/ in the 32-bit client and
+  // steamrt64/ in the 64-bit one).
+  //
+  static size_t
+  steam_root (char (&r)[compat_path_capacity]) noexcept
+  {
+    ssize_t n (readlink ("/proc/self/exe", r, sizeof (r)));
+
+    if (n <= 0 || static_cast<size_t> (n) >= sizeof (r))
+      return 0;
+
+    string_view p (r, static_cast<size_t> (n));
+
+    for (int i (0); i != 2; ++i)
+    {
+      size_t s (p.rfind ('/'));
+
+      if (s == string_view::npos || s == 0)
+        return 0;
+
+      p = p.substr (0, s);
+    }
+
+    r[p.size ()] = '/';
+    return p.size () + 1;
+  }
+
+  // Find the next library path in the VDF text starting at i. If found,
+  // write it unescaped and NUL-terminated to the buffer, set n to its
+  // length, advance i past it, and return true.
+  //
+  // Each library entry has the "path" key with the quoted path as its
+  // value. VDF escapes a quote and a backslash in a value with a backslash.
+  //
+  static bool
+  next_library (string_view v,
+                size_t& i,
+                char (&r)[compat_path_capacity],
+                size_t& n) noexcept
+  {
+    static constexpr string_view key ("\"path\"");
+
+    for (size_t k; (k = v.find (key, i)) != string_view::npos; )
+    {
+      i = k + key.size ();
+
+      while (i != v.size () && (v[i] == ' ' || v[i] == '\t'))
+        ++i;
+
+      if (i == v.size () || v[i] != '"')
+        continue;
+
+      n = 0;
+
+      for (++i; i != v.size () && v[i] != '"'; ++i)
+      {
+        if (v[i] == '\\' && i + 1 != v.size ())
+          ++i;
+
+        if (n == sizeof (r) - 1)
+          return false;
+
+        r[n++] = v[i];
+      }
+
+      if (i == v.size ())
+        return false;
+
+      ++i;
+      r[n] = '\0';
+
+      if (n != 0 && r[0] == '/')
+        return true;
+    }
+
+    return false;
+  }
+
+  // Look up the wineserver of steamapps/compatdata/<app>/pfx in each Steam
+  // library (see process_source).
+  //
+  // The paths are as seen by Proton, which runs on the host, so we resolve
+  // them in our own root. The Steam Runtime container of the 64-bit client
+  // shares /tmp and the libraries with the host at the same paths.
+  //
+  static process_id
+  read_compat_wineserver (uint32_t app) noexcept
+  {
+    // Read the library list.
+    //
+    char   p[compat_path_capacity];
+    size_t n (steam_root (p));
+
+    if (n == 0 || n + strlen (library_list) >= sizeof (p))
+      return process_id (0);
+
+    memcpy (p + n, library_list, strlen (library_list) + 1);
+
+    char   l[library_list_capacity];
+    size_t ln (read_path (p, mutable_bytes (reinterpret_cast<uint8_t*> (l),
+                                            sizeof (l))));
+
+    if (ln == 0 || ln > sizeof (l))
+      return process_id (0);
+
+    auto_fd root (open ("/", O_PATH | O_DIRECTORY | O_CLOEXEC));
+
+    if (root.fd == -1)
+      return process_id (0);
+
+    // Try the prefix in each library.
+    //
+    string_view v (l, ln);
+
+    for (size_t i (0); next_library (v, i, p, n); )
+    {
+      int m (snprintf (p + n, sizeof (p) - n, compat_format, app));
+
+      if (m <= 0 || static_cast<size_t> (m) >= sizeof (p) - n)
+        continue;
+
+      process_id w (root_wineserver (root.fd, p));
+
+      if (value (w) != 0)
+        return w;
+    }
+
+    return process_id (0);
+  }
+
   const process_source proc_source {
     &read_stat,
     &read_status,
     &read_children,
     &read_environment,
     &read_record,
-    &read_wineserver};
+    &read_wineserver,
+    &read_compat_wineserver};
 }

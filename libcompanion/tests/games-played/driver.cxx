@@ -50,7 +50,7 @@ static vector<pair<process_id, registration>> registrations;
 // Registration lookup callback over the command line registrations.
 //
 static bool
-lookup (process_id p, registration& r) noexcept
+lookup (process_id p, cgame_id, registration& r) noexcept
 {
   for (const auto& e: registrations)
   {

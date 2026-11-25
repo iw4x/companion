@@ -71,13 +71,14 @@ namespace companion
   //
   static bool
   lookup_process (uint64_t p,
+                  cgame_id g,
                   registration_lookup l,
                   registration& r) noexcept
   {
     if (p == 0 || p > UINT32_MAX)
       return false;
 
-    if (!l (static_cast<process_id> (p), r))
+    if (!l (static_cast<process_id> (p), g, r))
       return false;
 
     LIBCOMPANION_ASSERT (valid (r));
@@ -89,6 +90,7 @@ namespace companion
   //
   static bool
   lookup_process_list (bytes l,
+                       cgame_id g,
                        registration_lookup f,
                        registration& r,
                        bool& found) noexcept
@@ -99,25 +101,45 @@ namespace companion
     while (!found && read_field (rd, x))
     {
       if (x.number == process_info_id && x.type == wire_type::varint)
-        found = lookup_process (x.value, f, r);
+        found = lookup_process (x.value, g, f, r);
     }
 
     return !rd.failed;
+  }
+
+  // Return the game id of the GamePlayed entry or 0 if it has none. A
+  // malformed entry is detected by the scan that follows.
+  //
+  static cgame_id
+  entry_game (bytes g) noexcept
+  {
+    wire_reader rd {g};
+    wire_field  x;
+
+    while (read_field (rd, x))
+    {
+      if (x.number == game_id && x.type == wire_type::fixed64)
+        return cgame_id (x.value);
+    }
+
+    return cgame_id (0);
   }
 
   // Scan the GamePlayed entry for a registered process id and, if found, set
   // the registration and found. Return false if the entry is malformed.
   //
   // Note that the scan stops at the first registered process id. The rest of
-  // the entry is validated when it is rewritten (see write_game()).
+  // the entry is validated when it is rewritten (see write_game()). The game
+  // id can follow the process ids, so we look for it first.
   //
   static bool
-  find_registration (bytes g,
+  find_registration (bytes e,
                      registration_lookup f,
                      registration& r,
                      bool& found) noexcept
   {
-    wire_reader rd {g};
+    cgame_id    g (entry_game (e));
+    wire_reader rd {e};
     wire_field  x;
 
     found = false;
@@ -125,11 +147,11 @@ namespace companion
     while (!found && read_field (rd, x))
     {
       if (x.number == game_process_id && x.type == wire_type::varint)
-        found = lookup_process (x.value, f, r);
+        found = lookup_process (x.value, g, f, r);
 
       else if (x.number == game_process_list && x.type == wire_type::length)
       {
-        if (!lookup_process_list (x.payload, f, r, found))
+        if (!lookup_process_list (x.payload, g, f, r, found))
           return false;
       }
     }

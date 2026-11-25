@@ -50,11 +50,14 @@ namespace companion
   frame_kind
   classify (bytes frame) noexcept;
 
-  // Find the registration of the specified process. Return false if the
+  // Find the registration of the specified process that Steam reports for
+  // the specified game (0 if the entry has no game id). Return false if the
   // process is not registered. A registration that is found must be valid
   // (see valid()).
   //
-  using registration_lookup = bool (*) (process_id, registration&) noexcept;
+  using registration_lookup = bool (*) (process_id,
+                                        cgame_id,
+                                        registration&) noexcept;
 
   // Write the rewritten frame to out and return its size. Return 0 if the
   // frame should be sent as is, that is, if it is not a GamesPlayed frame, is

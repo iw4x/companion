@@ -603,6 +603,17 @@ device and inode numbers of the prefix directory, for example:
 The \c{wineserver} keeps the \c{lock} file in this directory locked while it
 runs and Companion tries the record of the process that holds this lock.
 
+The 64-bit Steam client runs in the Steam Runtime container, which is a
+child user namespace, and the kernel doesn't let a process read the
+environment of a process outside its user namespace. So when a launcher,
+such as the IW4x launcher, runs Proton outside of Steam, Companion can't read
+\c{WINEPREFIX}. What it can do is derive the prefix from the reported game
+the way Proton lays it out: \c{steamapps/compatdata/}\i{app}\c{/pfx} in one
+of the Steam libraries that \c{steamapps/libraryfolders.vdf} lists. Here
+\i{app} is the app id of a Steam game. For a non-Steam shortcut it is the
+shortcut's app id, which Steam reports in the upper 32 bits of the game id.
+Companion then finds this prefix's \c{wineserver} through the lock as above.
+
 \h#linux-glibc|glibc Compatibility|
 
 The module runs in the Steam client and therefore with the glibc of the

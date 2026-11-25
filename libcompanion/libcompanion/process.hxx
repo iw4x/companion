@@ -31,6 +31,16 @@ namespace companion
   // try its record. The prefix is the WINEPREFIX environment variable,
   // which Proton always sets.
   //
+  // The 64-bit Steam client runs in a Steam Runtime container, which is a
+  // child user namespace, and the kernel doesn't let a process read the
+  // environment of a process outside its user namespace. So in this client
+  // we cannot read WINEPREFIX of a Proton started outside of Steam (for
+  // example, by the IW4x launcher). What we can do is derive the prefix from
+  // the reported game the way Proton lays it out: steamapps/compatdata/<app>/
+  // pfx in one of the Steam libraries, where app is the game's app id or,
+  // for a non-Steam shortcut, the shortcut's app id. So if both of the above
+  // find nothing, we try the wineserver of this prefix.
+  //
   // The search and the parsing of the /proc file formats only depend on
   // the file contents. The caller provides the reading functions (see
   // process_source): the Linux platform layer in Companion and a
@@ -108,7 +118,20 @@ namespace companion
     // it.
     //
     process_id (*wineserver) (process_id, const char* prefix) noexcept;
+
+    // Return the wineserver of the app's Wine prefix that Proton keeps in
+    // the Steam libraries (see above). Return 0 if no wineserver runs for
+    // such a prefix or we can't determine it.
+    //
+    process_id (*compat_wineserver) (std::uint32_t app) noexcept;
   };
+
+  // Return the app id that names the compatdata directory of the game (the
+  // app id of a Steam app and the shortcut's app id of a non-Steam shortcut)
+  // or 0 if the game has none.
+  //
+  std::uint32_t
+  compat_app (cgame_id) noexcept;
 
   enum class search_outcome: std::uint8_t
   {
@@ -117,7 +140,7 @@ namespace companion
               // contains every game, so it is not searched).
     none,     // No record in the process tree or for its Wine prefix.
     overflow  // No record in the first search_capacity processes or for
-              // the Wine prefix.
+              // the Wine prefixes.
   };
 
   // Return the outcome name (for example, related).
@@ -125,12 +148,14 @@ namespace companion
   const char*
   search_outcome_name (search_outcome) noexcept;
 
-  // Search the tree of the specified process for its game's registration.
-  // Here self is the Steam client process.
+  // Search the tree of the specified process that Steam reports for the
+  // specified game for its game's registration. Here self is the Steam
+  // client process.
   //
   search_outcome
   find_registration (const process_source&,
                      process_id self,
                      process_id,
+                     cgame_id,
                      registration&) noexcept;
 }

@@ -16,11 +16,11 @@
 #include <libcompanion/protocol.hxx>
 #include <libcompanion/registration.hxx>
 
-// Usage: argv[0] <self> <pid>
+// Usage: argv[0] <self> <pid> [<game>]
 //
 // Read the process tree description from stdin, search the tree of <pid>
-// with <self> as the Steam client, and print the result in the following
-// format:
+// reported for the game id <game> (0 by default) with <self> as the Steam
+// client, and print the result in the following format:
 //
 // <outcome> [<app> <extra info>]
 //
@@ -65,6 +65,10 @@
 //   Make <wineserver> the wineserver of the Wine prefix as seen by the
 //   process.
 //
+// compat <app> <wineserver>
+//
+//   Make <wineserver> the app's compatdata prefix's wineserver.
+//
 using namespace std;
 using namespace companion;
 
@@ -79,6 +83,10 @@ static map<uint32_t, string> environments;
 // Wineservers keyed by pid and prefix.
 //
 static map<pair<uint32_t, string>, uint32_t> wineservers;
+
+// Wineservers of the compatdata prefixes keyed by app id.
+//
+static map<uint32_t, uint32_t> compat_wineservers;
 
 // Process source functions over the file maps.
 //
@@ -140,6 +148,12 @@ read_wineserver (process_id p, const char* prefix) noexcept
   return process_id (i != wineservers.end () ? i->second : 0);
 }
 
+static process_id
+read_compat_wineserver (uint32_t a) noexcept
+{
+  auto i (compat_wineservers.find (a));
+  return process_id (i != compat_wineservers.end () ? i->second : 0);
+}
 // Parse a decimal number.
 //
 static uint64_t
@@ -359,6 +373,11 @@ parse (const vector<string>& w)
     arity (w, 3, 3);
     wineservers[make_pair (number (w[1]), w[2])] = number (w[3]);
   }
+  else if (c == "compat")
+  {
+    arity (w, 2, 2);
+    compat_wineservers[number (w[1])] = number (w[2]);
+  }
   else
     throw runtime_error ("invalid command '" + c + '\'');
 }
@@ -367,7 +386,7 @@ int
 main (int argc, char* argv[])
 try
 {
-  if (argc != 3)
+  if (argc != 3 && argc != 4)
     throw runtime_error ("invalid arguments");
 
   for (string l; getline (cin, l); )
@@ -387,12 +406,16 @@ try
                           &read_children,
                           &read_environment,
                           &read_record,
-                          &read_wineserver};
+                          &read_wineserver,
+                          &read_compat_wineserver};
 
   registration   r;
   search_outcome o (find_registration (s,
                                        process_id (number (argv[1])),
                                        process_id (number (argv[2])),
+                                       cgame_id (argc == 4
+                                                 ? number64 (argv[3])
+                                                 : 0),
                                        r));
 
   cout << search_outcome_name (o);

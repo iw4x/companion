@@ -97,7 +97,7 @@ struct test_platform
   }
 
   static bool
-  lookup (process_id p, registration& r) noexcept
+  lookup (process_id p, cgame_id, registration& r) noexcept
   {
     for (const auto& e: registrations)
     {

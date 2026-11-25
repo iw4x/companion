@@ -417,3 +417,58 @@ $* <=../steam >'none'
       EOI
   }}
 }}
+
+: compat
+:
+: Test the reported game's compatdata prefix's wineserver, which is what
+: is left if the environment cannot be read (see process.hxx).
+:
+{{
+  +cat ../steam - <<EOI >=tree
+    process 200 1 2000
+    record 200 2000 10190 IW4x
+    EOI
+
+  : app
+  :
+  test.arguments = 10 100 10190;
+  cat ../tree - <<EOI | $* >'found 10190 IW4x'
+    compat 10190 200
+    EOI
+
+  : shortcut
+  :
+  : Test a non-Steam shortcut, whose prefix is named after the shortcut's
+  : app id (80001234 in hex).
+  :
+  test.arguments = 10 100 9223392051435929600;
+  cat ../tree - <<EOI | $* >'found 10190 IW4x'
+    compat 2147488308 200
+    EOI
+
+  : type
+  :
+  : Test a game type without a compatdata prefix (a mod).
+  :
+  test.arguments = 10 100 16787406;
+  cat ../tree - <<EOI | $* >'none'
+    compat 10190 200
+    EOI
+
+  : other
+  :
+  : Test the prefix of another app.
+  :
+  test.arguments = 10 100 10190;
+  cat ../tree - <<EOI | $* >'none'
+    compat 480 200
+    EOI
+
+  : none
+  :
+  : Test a report without a game id.
+  :
+  cat ../tree - <<EOI | $* >'none'
+    compat 10190 200
+    EOI
+}}

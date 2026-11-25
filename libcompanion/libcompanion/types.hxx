@@ -38,6 +38,13 @@ namespace companion
   //
   enum class app_id: std::uint32_t {};
 
+  // Steam game id (CGameID) as reported in GamePlayed.game_id. Bits 0 to 23
+  // are the app id, bits 24 to 31 the game type (0 for a Steam app and 2
+  // for a non-Steam shortcut), and bits 32 to 63 the mod id, which for a
+  // shortcut is the shortcut's app id.
+  //
+  enum class cgame_id: std::uint64_t {};
+
   // Operating system thread id (GetCurrentThreadId() on Windows and gettid()
   // on Linux).
   //
@@ -77,6 +84,9 @@ namespace companion
 
   constexpr std::uint32_t
   value (app_id) noexcept;
+
+  constexpr std::uint64_t
+  value (cgame_id) noexcept;
 }
 
 #include <libcompanion/types.ixx>

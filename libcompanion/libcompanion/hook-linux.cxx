@@ -99,9 +99,9 @@ namespace companion
     // process start time, so a record that is found is live.
     //
     static bool
-    lookup (process_id p, registration& r) noexcept
+    lookup (process_id p, cgame_id g, registration& r) noexcept
     {
-      search_outcome o (find_registration (proc_source, self, p, r));
+      search_outcome o (find_registration (proc_source, self, p, g, r));
 
       // Most reported processes are other games, so only issue diagnostics
       // for the outcomes that suggest a problem with one of ours.

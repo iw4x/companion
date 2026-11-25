@@ -405,6 +405,44 @@ namespace companion
     return value (w) != 0 && find_record (s, w, b, r);
   }
 
+  // Look up the record of the game's compatdata prefix's wineserver (see
+  // the header for background).
+  //
+  static bool
+  find_compat_record (const process_source& s,
+                      cgame_id g,
+                      mutable_bytes b,
+                      registration& r) noexcept
+  {
+    uint32_t a (compat_app (g));
+
+    if (a == 0)
+      return false;
+
+    process_id w (s.compat_wineserver (a));
+
+    return value (w) != 0 && find_record (s, w, b, r);
+  }
+
+  // CGameID game types (see cgame_id).
+  //
+  static constexpr uint64_t game_type_app      (0);
+  static constexpr uint64_t game_type_shortcut (2);
+
+  uint32_t
+  compat_app (cgame_id g) noexcept
+  {
+    uint64_t v (value (g));
+
+    switch ((v >> 24) & 0xFF)
+    {
+      case game_type_app:      return static_cast<uint32_t> (v & 0xFFFFFF);
+      case game_type_shortcut: return static_cast<uint32_t> (v >> 32);
+    }
+
+    return 0;
+  }
+
   const char*
   search_outcome_name (search_outcome o) noexcept
   {
@@ -423,6 +461,7 @@ namespace companion
   find_registration (const process_source& s,
                      process_id self,
                      process_id p,
+                     cgame_id g,
                      registration& r) noexcept
   {
     search_outcome o (search_outcome::related);
@@ -458,6 +497,12 @@ namespace companion
     // header for details).
     //
     if (find_prefix_record (s, p, b, r))
+      return o = search_outcome::found;
+
+    // Try the game's compatdata prefix's wineserver, which is what we are
+    // left with if we cannot read the environment (see the header).
+    //
+    if (find_compat_record (s, g, b, r))
       return o = search_outcome::found;
 
     return o = q.overflow ? search_outcome::overflow : search_outcome::none;

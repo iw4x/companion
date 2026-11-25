@@ -43,10 +43,11 @@ namespace companion
 
     // Read the registration from the game process's record mapping. The
     // game keeps the mapping open for as long as it is registered, so the
-    // mapping exists only for a live registration.
+    // mapping exists only for a live registration. On Windows the reported
+    // process is the game itself, so its game id doesn't matter.
     //
     static bool
-    lookup (process_id p, registration& r) noexcept
+    lookup (process_id p, cgame_id, registration& r) noexcept
     {
       uint8_t b[sizeof (record)];
 

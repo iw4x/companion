@@ -33,4 +33,10 @@ namespace companion
   {
     return static_cast<std::uint32_t> (a);
   }
+
+  constexpr std::uint64_t
+  value (cgame_id g) noexcept
+  {
+    return static_cast<std::uint64_t> (g);
+  }
 }
