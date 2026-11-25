@@ -587,3 +587,93 @@ cat ../image - <<EOI | $* >'no-reference 0 0 0'
       EOI
   }}
 }}
+
+: x86_64
+:
+{{
+  test.options += --elf
+
+  # Base ELF image for the x86_64 tests: code segment at 1000 and data
+  # segment at 2000.
+  #
+  +cat <<EOI >=elf64
+    class 64
+    segment rx 1000 1000
+    segment r 2000 100
+    EOI
+
+  : found
+  :
+  : Test the typical x86_64 layout, with the reference on an out-of-line
+  : path far from the function entry.
+  :
+  cat ../elf64 - <<EOI | $* >'found 1000 1 1'
+    anchor 2000
+    function 1000 1400
+    lea64 1300 2000
+    EOI
+
+  : no-anchor
+  :
+  cat ../elf64 - <<EOI | $* >'no-anchor 0 0 0'
+    function 1000 1200
+    lea64 1010 2000
+    EOI
+
+  : no-reference
+  :
+  : Test a GOT-relative i386 reference, which is not one in x86_64 code.
+  :
+  cat ../elf64 - <<EOI | $* >'no-reference 0 0 0'
+    anchor 2000
+    function 1000 1200
+    lea 1100 2000 3000
+    EOI
+
+  : addressing
+  :
+  : Test a ModRM that doesn't encode [rip + disp32].
+  :
+  cat ../elf64 - <<EOI | $* >'no-reference 0 0 0'
+    anchor 2000
+    function 1000 1200
+    lea64 1010 2000 48 85
+    EOI
+
+  : none
+  :
+  : Test a reference outside any function.
+  :
+  cat ../elf64 - <<EOI | $* >'no-candidate 0 1 0'
+    anchor 2000
+    function 1000 1200
+    lea64 1300 2000
+    EOI
+
+  : twice
+  :
+  cat ../elf64 - <<EOI | $* >'found 1000 2 1'
+    anchor 2000
+    function 1000 1400
+    lea64 1010 2000
+    lea64 1300 2000
+    EOI
+
+  : ambiguous
+  :
+  cat ../elf64 - <<EOI | $* >'ambiguous 0 2 2'
+    anchor 2000
+    function 1000 1200
+    function 1400 1600
+    lea64 1100 2000
+    lea64 1500 2000
+    EOI
+
+  : personality
+  :
+  cat ../elf64 - <<EOI | $* >'found 1000 1 1'
+    anchor 2000
+    function 1000 1200 personality
+    lea64 1100 2000
+    EOI
+}}

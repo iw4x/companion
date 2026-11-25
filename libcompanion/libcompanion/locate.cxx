@@ -130,6 +130,57 @@ namespace companion
     return true;
   }
 
+  // Find the next x64 anchor reference in the code at [address, address +
+  // size) of the image bytes. The search starts at the opcode offset i,
+  // which is 1 (the opcode is at offset 1 of the instruction) for the first
+  // call. If a reference is found, then set r to its address, advance i past
+  // its opcode, and return true.
+  //
+  static bool
+  next_reference (bytes b,
+                  uint32_t address,
+                  uint32_t size,
+                  const anchor_set& a,
+                  size_t& i,
+                  uint32_t& r) noexcept
+  {
+    LIBCOMPANION_PRE (address <= b.size () &&
+                      b.size () - address >= size);
+    LIBCOMPANION_PRE (i != 0);
+
+    if (size < lea_size)
+      return false;
+
+    const uint8_t* c (b.data () + address);
+
+    // Use memchr() to skip to the next opcode byte, which is much faster
+    // than checking every offset. The instruction is [i - 1, i - 1 +
+    // lea_size) and n is one past the last possible opcode offset.
+    //
+    size_t n (size - lea_size + 2);
+
+    for (; i < n; ++i)
+    {
+      const void* p (memchr (c + i, lea_opcode, n - i));
+
+      if (p == nullptr)
+        break;
+
+      i = static_cast<size_t> (static_cast<const uint8_t*> (p) - c);
+
+      uint32_t t;
+      r = address + static_cast<uint32_t> (i - 1);
+
+      if (lea_target (c + i - 1, r, t) && contains (a, t))
+      {
+        ++i;
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   // Scan the code section for anchor references and add each function that
   // has a reference close to its entry to the candidates.
   //
@@ -141,35 +192,12 @@ namespace companion
                 uint32_t& references) noexcept
   {
     LIBCOMPANION_PRE (s.executable);
-    LIBCOMPANION_PRE (s.rva <= x.data.size () &&
-                      x.data.size () - s.rva >= s.size);
 
-    if (s.size < lea_size)
-      return;
+    size_t   i (1);
+    uint32_t r;
 
-    const uint8_t* b (x.data.data () + s.rva);
-
-    // Use memchr() to skip to the next opcode byte, which is much faster
-    // than checking every offset. The opcode is at offset 1 of the
-    // instruction, so the instruction is [i - 1, i - 1 + lea_size) and n is
-    // one past the last possible opcode offset.
-    //
-    size_t n (s.size - lea_size + 2);
-
-    for (size_t i (1); i < n; ++i)
+    while (next_reference (x.data, s.rva, s.size, a, i, r))
     {
-      const void* p (memchr (b + i, lea_opcode, n - i));
-
-      if (p == nullptr)
-        break;
-
-      i = static_cast<size_t> (static_cast<const uint8_t*> (p) - b);
-
-      uint32_t r (s.rva + static_cast<uint32_t> (i - 1)), t;
-
-      if (!lea_target (b + i - 1, r, t) || !contains (a, t))
-        continue;
-
       ++references;
 
       uint32_t f (find_function (x, r));
@@ -408,6 +436,34 @@ namespace companion
     }
   }
 
+  // Scan the code segment for x86_64 anchor references and add each
+  // referencing function to the candidates.
+  //
+  static void
+  scan_segment (const elf_image& x,
+                const elf_segment& s,
+                const anchor_set& a,
+                candidate_set& c,
+                uint32_t& references) noexcept
+  {
+    LIBCOMPANION_PRE (s.executable);
+
+    size_t   i (1);
+    uint32_t r;
+
+    while (next_reference (x.data, s.address, s.size, a, i, r))
+    {
+      ++references;
+
+      elf_function f (find_function (x, r));
+
+      if (f.address == 0 || !executable (x, f.address, f.size))
+        continue;
+
+      insert (c, f.address);
+    }
+  }
+
   // Classify the search given the reference count and the candidates.
   //
   static void
@@ -509,6 +565,22 @@ namespace companion
       return r;
     }
 
+    candidate_set c;
+
+    if (x.machine == elf_machine::x86_64)
+    {
+      for (uint16_t i (0); i != x.segment_count; ++i)
+      {
+        const elf_segment& s (x.segments[i]);
+
+        if (s.executable)
+          scan_segment (x, s, a, c, r.references);
+      }
+
+      decide (r, c);
+      return r;
+    }
+
     uint32_t got;
 
     if (!find_got (x, got))
@@ -516,8 +588,6 @@ namespace companion
       r.outcome = locate_outcome::no_got;
       return r;
     }
-
-    candidate_set c;
 
     for (uint16_t i (0); i != x.segment_count; ++i)
     {

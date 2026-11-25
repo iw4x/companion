@@ -22,8 +22,8 @@
 // Usage: argv[0] [--elf]
 //
 // Read the image description from stdin, build an x64 PE32+ image (or an
-// i386 ELF32 shared object with --elf), locate the send function in it, and
-// print the result in the following format:
+// ELF shared object with --elf), locate the send function in it, and print
+// the result in the following format:
 //
 // <outcome> <rva> <references> <candidates>
 //
@@ -80,6 +80,11 @@
 //
 //   Write lea r32, [r32 + <target> - <got>]. The ModRM defaults to 83,
 //   which is eax, [ebx + disp32].
+//
+// lea64 <address> <target> [<rex> [<modrm>]]
+//
+//   Write lea r64, [rip + disp32], as lea does for the PE image (for an
+//   x86_64 image, see the class command).
 //
 // Registers are specified by name (eax to edi).
 //
@@ -316,6 +321,31 @@ arity (const words& w, size_t min, size_t max)
     throw runtime_error ("invalid argument count for '" + w[0] + '\'');
 }
 
+// Encode lea r64, [rip + disp32] from the <address> <target> [<rex>
+// [<modrm>]] arguments of the command.
+//
+static buffer
+rip_lea (const words& w)
+{
+  uint32_t r     (hex_word (w, 1));
+  uint32_t t     (hex_word (w, 2));
+  uint32_t rex   (w.size () > 3 ? hex_word (w, 3) : 0x48);
+  uint32_t modrm (w.size () > 4 ? hex_word (w, 4) : 0x05);
+
+  if (rex > 0xFF || modrm > 0xFF)
+    throw runtime_error ("invalid byte for '" + w[0] + '\'');
+
+  buffer b {static_cast<uint8_t> (rex),
+            0x8D,
+            static_cast<uint8_t> (modrm),
+            0, 0, 0, 0};
+
+  // RIP-relative displacement (modulo 2^32).
+  //
+  store32 (b.data () + 3, t - (r + 7));
+  return b;
+}
+
 // Parse the PE image description line.
 //
 static void
@@ -360,24 +390,7 @@ parse (const string& l)
   else if (c == "lea")
   {
     arity (w, 2, 4);
-
-    uint32_t r     (hex_word (w, 1));
-    uint32_t t     (hex_word (w, 2));
-    uint32_t rex   (w.size () > 3 ? hex_word (w, 3) : 0x48);
-    uint32_t modrm (w.size () > 4 ? hex_word (w, 4) : 0x05);
-
-    if (rex > 0xFF || modrm > 0xFF)
-      throw runtime_error ("invalid byte in '" + l + '\'');
-
-    writes.push_back (
-      write_item {r, buffer {static_cast<uint8_t> (rex),
-                             0x8D,
-                             static_cast<uint8_t> (modrm),
-                             0, 0, 0, 0}});
-
-    // RIP-relative displacement (modulo 2^32).
-    //
-    store32 (writes.back ().data.data () + 3, t - (r + 7));
+    writes.push_back (write_item {hex_word (w, 1), rip_lea (w)});
   }
   else if (c == "function")
   {
@@ -440,7 +453,7 @@ add_write (elf_builder::description& d, uint32_t a, const buffer& b)
 // specific to this test. Return false otherwise.
 //
 static bool
-parse_i386 (elf_builder::description& d, const words& w)
+parse_command (elf_builder::description& d, const words& w)
 {
   using elf_builder::arity;
   using elf_builder::hex_number;
@@ -503,6 +516,11 @@ parse_i386 (elf_builder::description& d, const words& w)
 
     add_write (d, hex_number (w[1]), b);
   }
+  else if (c == "lea64")
+  {
+    arity (w, 2, 4);
+    add_write (d, hex_number (w[1]), rip_lea (w));
+  }
   else
     return false;
 
@@ -521,7 +539,7 @@ locate_elf ()
   {
     words w (elf_builder::split (l));
 
-    if (!w.empty () && !parse_i386 (d, w) && !elf_builder::parse (d, w))
+    if (!w.empty () && !parse_command (d, w) && !elf_builder::parse (d, w))
       throw runtime_error ("invalid command '" + w[0] + '\'');
   }
 

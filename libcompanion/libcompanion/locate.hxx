@@ -16,8 +16,9 @@ namespace companion
   //
   // We need the address of CWebSocketConnection::BBuildAndAsyncSendFrame(),
   // through which Steam sends every CM message, in steamclient64.dll (x64,
-  // Windows) and steamclient.so (i386, Linux). Byte signatures break with
-  // almost every Steam build, so we locate the function by its structure.
+  // Windows) and steamclient.so (i386 and x86_64, Linux). Byte signatures
+  // break with almost every Steam build, so we locate the function by its
+  // structure.
   //
   // The function opens a profiler scope named after itself. As a result, the
   // image contains the function name as a string (which we call the anchor)
@@ -40,6 +41,13 @@ namespace companion
   //        no other function references the anchor. So we keep the functions
   //        that load the GOT themselves, which guarantees that the register
   //        holds the GOT (see locate.cxx for how we recognize the load).
+  //
+  // x86_64 The reference is a RIP-relative lea, the same as on x64. But the
+  //        scope is opened on an out-of-line path that the profiler check
+  //        branches to, the same as on i386, so its distance from the entry
+  //        tells us nothing. In the builds we have examined, no other
+  //        function references the anchor. So we keep every function that
+  //        does.
   //
   // The search must end with exactly one function. Any other result means a
   // build we don't recognize and no hook is installed.
@@ -85,7 +93,8 @@ namespace companion
   const char*
   locate_outcome_name (locate_outcome) noexcept;
 
-  // Locate the send function in the x64 PE or i386 ELF image.
+  // Locate the send function in the x64 PE image. Likewise in the i386 and
+  // the x86_64 ELF image.
   //
   locate_result
   locate_send_frame (const pe_image&) noexcept;
