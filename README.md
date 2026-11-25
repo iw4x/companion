@@ -40,9 +40,11 @@ The man page (`companion/companion/companion.cli`) and the manual
 Consumers of the package build from the generated copies that its
 distribution carries and don't need `cli`.
 
-The Linux module is built for i386. Add an i386 configuration, which needs
-the 32-bit glibc and libstdc++ development files (`glibc-devel.i686` and
-`libstdc++-devel.i686` on Fedora, for example):
+The Linux module is built for x86_64 (the 64-bit Steam client) and for i386
+(the 32-bit one). The `@gcc` configuration provides the former. Add an i386
+configuration for the latter, which needs the 32-bit glibc and libstdc++
+development files (`glibc-devel.i686` and `libstdc++-devel.i686` on Fedora,
+for example):
 
 ```
 bdep init -C @gcc32 cc config.cxx="g++ -m32" \

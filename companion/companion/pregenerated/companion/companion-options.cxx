@@ -896,12 +896,13 @@ namespace companion
        << "The module is preloaded from the lib/companion/ directory of the installation" << ::std::endl
        << "that companion belongs to, specifically, from its subdirectory named after the" << ::std::endl
        << "dynamic linker's $PLATFORM token (see ld.so(8)). In the 32-bit Steam client" << ::std::endl
-       << "this token expands to i686, which contains the module. In the 64-bit programs" << ::std::endl
-       << "that start the client it expands to x86_64, haswell, or xeon_phi, each of which" << ::std::endl
-       << "contains an empty 64-bit stand-in that keeps the dynamic linker of these" << ::std::endl
-       << "programs from warning about the preload. Note that the module removes itself" << ::std::endl
-       << "from LD_PRELOAD as it loads, so the processes that the client starts, such as" << ::std::endl
-       << "Proton and the game, don't inherit it." << ::std::endl
+       << "(ubuntu12_32/steam) this token expands to i686, which contains the 32-bit" << ::std::endl
+       << "module. In the 64-bit client (steamrt64/steam) and in the other 64-bit programs" << ::std::endl
+       << "it expands to x86_64, haswell, or xeon_phi, each of which contains the 64-bit" << ::std::endl
+       << "module. The programs on the way to the client, such as the Steam Runtime" << ::std::endl
+       << "container tools, pass the preload on. Note that the module removes itself from" << ::std::endl
+       << "LD_PRELOAD in the processes that the client starts, so the processes that these" << ::std::endl
+       << "start in turn, such as Proton and the game, don't inherit it." << ::std::endl
        << ::std::endl
        << "The dynamic linker splits LD_PRELOAD at spaces and colons and provides no way" << ::std::endl
        << "to escape them. If the module directory contains either, which is normally the" << ::std::endl
@@ -939,10 +940,10 @@ namespace companion
        << "FILES" << ::std::endl
        << ::std::endl
        << "prefix/lib/companion/i686/libcompanion.so" << ::std::endl
-       << "    Companion module." << ::std::endl
+       << "    Companion module for the 32-bit Steam client." << ::std::endl
        << "prefix/lib/companion/x86_64/libcompanion.so" << ::std::endl
-       << "    Empty 64-bit stand-in. The haswell/ and xeon_phi/ subdirectories contain" << ::std::endl
-       << "    the same stand-in." << ::std::endl
+       << "    Companion module for the 64-bit Steam client. The haswell/ and xeon_phi/" << ::std::endl
+       << "    subdirectories contain the same module." << ::std::endl
        << "/dev/shm/companion.uid" << ::std::endl
        << "    Companion status, which the game reads. Companion keeps this file locked" << ::std::endl
        << "    while it runs, which allows only one active Companion per user." << ::std::endl

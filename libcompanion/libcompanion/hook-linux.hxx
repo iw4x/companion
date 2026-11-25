@@ -10,7 +10,8 @@
 namespace companion
 {
   // Linux platform layer of the send hook (see hook.hxx). The detour is
-  // built by detour.hxx and patched into the i386 code of steamclient.so.
+  // built by detour.hxx and patched into the i386 or the x86_64 code of
+  // steamclient.so.
   //
 
   // Detour the send function at the specified image address. The image must

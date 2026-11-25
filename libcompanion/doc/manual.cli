@@ -62,9 +62,10 @@ The module for the 64-bit Windows Steam client. IW4x ships it next to
 
 \li|\c{\b{libcompanion.so}}
 
-The module for the 32-bit native Linux Steam client, which runs IW4x under
-Proton. This client only loads the module when it starts, which is what the
-\c{companion} program is for.||
+The module for the native Linux Steam client, which runs IW4x under Proton.
+It is built for both the 32-bit client (\c{ubuntu12_32/}) and the 64-bit
+one (\c{steamrt64/}). This client only loads the module when it starts,
+which is what the \c{companion} program is for.||
 
 Both modules are built from the \c{libcompanion} library, which contains the
 parts of Companion that don't depend on the operating system, such as
@@ -89,12 +90,13 @@ libstdc++ library. On Fedora, for example, these come with the
 \c{glibc-devel.i686}, \c{libstdc++-devel.i686}, and \c{libstdc++-static}
 packages.
 
-The Steam client is a 32-bit program and the programs that start it are
-64-bit. So we install Companion from two build configurations into the same
-location. The i386 configuration provides the module and the x86_64
-configuration provides the \c{companion} program along with the module's
-empty 64-bit stand-ins. We will see what the stand-ins are for in
-\l{#linux-preload Preloading}.
+The Steam client is a 32-bit program in older Steam versions and a 64-bit
+one in newer versions, and the programs that start it are 64-bit in both.
+So we install Companion from two build configurations into the same
+location. The i386 configuration provides the 32-bit module and the x86_64
+configuration provides the \c{companion} program along with the 64-bit
+module. We will see how the right one is picked in \l{#linux-preload
+Preloading}.
 
 Let's create the two configurations. The installation filter limits the
 installation to what the Steam client needs and leaves out the library's
@@ -125,8 +127,8 @@ $ bpkg create -d companion-x86_64 cc \\
 with multiarch support (Debian, Ubuntu), which is why we specify the target
 explicitly.|
 
-Next we build and install the module in the i386 configuration and the
-program together with the stand-ins in the x86_64 configuration:
+Next we build and install the 32-bit module in the i386 configuration and
+the program together with the 64-bit module in the x86_64 configuration:
 
 \
 $ bpkg build -d companion-i686 \\
@@ -197,9 +199,10 @@ in the next two chapters.
 
 Companion starts on a thread of its own as soon as the module is loaded
 into the Steam client. The first thing it does is publish its status with
-the \c{starting} state. Publishing the status also makes sure that there is
-a single Companion per Steam client since a second copy of the module finds
-the status already published and stays inert.
+the \c{starting} state (on Linux, once the Steam client library is loaded,
+see \l{#linux-startup Startup}). Publishing the status also makes sure that
+there is a single Companion per Steam client since a second copy of the
+module finds the status already published and stays inert.
 
 Next, Companion looks for the send function in the Steam client library,
 which is \c{steamclient64.dll} on Windows and \c{steamclient.so} on Linux,
@@ -274,15 +277,28 @@ the end comes from the function's FDE. Of the referencing functions
 Companion keeps the ones that load the GOT themselves, since only in those
 is the register guaranteed to hold the GOT's address.
 
-The 64-bit Windows client library is simpler in this respect. There the
+The 64-bit client libraries are simpler in this respect. There the
 reference is a RIP-relative \c{lea r64, [rip + disp32]} (a \c{REX.W} prefix,
 opcode \c{0x8d}, and a ModRM byte of mod \c{00} and r/m \c{101}) and the
-displacement is relative to the end of the instruction. Companion maps each
-reference to its function through the exception directory (\c{.pdata}),
-following chained entries to the function's primary entry. Functions that
-inline the send function load the anchor as well, further from their entry.
-So Companion keeps the function that loads it within \c{0x100} bytes of its
-entry, right after its prologue.
+displacement is relative to the end of the instruction. In the 64-bit Linux
+\c{steamclient.so} (\c{steamrt64/}) the anchor is at \c{0xe5c930} and the
+send function at \c{0x2909560} references it \c{0x1f0} bytes into the
+function, again on an out-of-line path:
+
+\
+2909750:  lea    rdi,[rip-0x1aace27]  # e5c930
+2909757:  mov    esi,0x6
+\
+
+As on i386, this is the only function that references the anchor, so
+Companion keeps every function that does, which it looks up the same way.
+
+On Windows Companion maps each reference to its function through the
+exception directory (\c{.pdata}), following chained entries to the
+function's primary entry. Functions that inline the send function load the
+anchor as well, further from their entry. So Companion keeps the function
+that loads it within \c{0x100} bytes of its entry, right after its
+prologue.
 
 The search must end with a single function. Any other result means a Steam
 build that Companion doesn't recognize, in which case it publishes the
@@ -326,8 +342,8 @@ To intercept the messages, Companion hooks the send function with a
 code, which calls the original function through a \i{trampoline}. The
 trampoline contains the overwritten instructions followed by a jump to the
 first instruction after them. On Windows Companion installs the detour with
-the MinHook hooking engine. On Linux it builds its own i386 detour, which we
-look at in \l{#linux-detour Detour}.
+the MinHook hooking engine. On Linux it builds its own i386 and x86_64
+detours, which we look at in \l{#linux-detour Detour}.
 
 The hook runs on the Steam client's network thread for every message that
 the client sends, so we want the common case to be cheap. Each message, or
@@ -401,14 +417,28 @@ LD_PRELOAD=/usr/local/lib/companion/$PLATFORM/libcompanion.so
 \
 
 A chain of 64-bit programs starts the Steam client and they all inherit
-\c{LD_PRELOAD}. A 64-bit program cannot load the 32-bit module and its
-dynamic linker would warn about every library that it fails to preload. This
-is what the \c{$PLATFORM} token is for. The dynamic linker expands it in each
-process separately. In the 32-bit Steam client it expands to \c{i686}, the
-directory that contains the module. In a 64-bit program it expands to
+\c{LD_PRELOAD}. The client itself can be a 32-bit or a 64-bit program, and
+a program cannot load a module of the other architecture. This is what the
+\c{$PLATFORM} token is for. The dynamic linker expands it in each process
+separately. In the 32-bit Steam client it expands to \c{i686}, the directory
+that contains the 32-bit module. In a 64-bit program it expands to
 \c{x86_64} or, on some CPUs, to a more specific name such as \c{haswell}, and
-each of these directories contains an empty 64-bit stand-in that the program
-loads without a warning.
+each of these directories contains the 64-bit module.
+
+The 64-bit client (\c{steamrt64/steam}) runs in a container of the Steam
+Runtime. A bootstrapper, which is the same executable, starts the container
+tools and they start the client inside the container, passing
+\c{LD_PRELOAD} on (rewritten to the container's copy of the module):
+
+\
+bash steam.sh
+  steamrt64/steam               # Bootstrapper.
+    srt-client-container
+      srt-bwrap
+        pv-adverb
+          steamrt64/steam       # Client.
+            steamwebhelper
+\
 
 The dynamic linker also splits \c{LD_PRELOAD} at spaces and colons and
 provides no way to escape them. If the module directory contains either, for
@@ -416,10 +446,12 @@ example, because it is inside the IW4x installation, then \c{companion}
 preloads the module through a symbolic link to this directory that it
 creates in \c{$XDG_RUNTIME_DIR}.
 
-Note that the module removes itself from \c{LD_PRELOAD} in every process
-that it is loaded into, so the processes that this process starts, such as
-Proton and IW4x, don't load it. In any process other than the Steam client,
-which the module recognizes by its executable name (\c{steam}), this is the
+So the module cannot remove itself from \c{LD_PRELOAD} in the processes on
+the way to the client. Instead, it removes itself in the processes that the
+client starts, which it recognizes by their parent: a process that runs the
+Steam executable (\c{steam}) and has \c{steamclient.so} loaded. As a result,
+the processes that these start in turn, such as Proton and IW4x, don't load
+it. In any process other than one running the Steam executable, this is the
 only thing that the module does.
 
 \h#linux-startup|Startup|
@@ -435,8 +467,10 @@ to lock the file and stays inert:
 
 The Steam client loads \c{steamclient.so} once its bootstrapper finishes
 updating it, which can take a while on a slow connection. So Companion waits
-up to 30 minutes for the library to load before it gives up and publishes
-the \c{unsupported} state.
+up to 30 minutes for the library to load before it gives up. Only then does
+it create the status file, since the 64-bit client's bootstrapper also runs
+the Steam executable but never loads the library. Waiting first keeps the
+bootstrapper's Companion from taking the file from the client's.
 
 When the Steam client exits, Companion removes the status file. If the
 client crashes, then the file stays behind until the next Companion takes it
@@ -445,8 +479,9 @@ client's process id that it contains.
 
 \h#linux-detour|Detour|
 
-The Linux Steam client is a 32-bit program, so Companion builds an i386
-detour of its own. Let's see what it does with the prologue of the send
+Companion builds the Linux detours itself, an i386 one for the 32-bit Steam
+client and an x86_64 one for the 64-bit client. Let's see what the i386
+detour does with the prologue of the send
 function that we looked at in \l{#operation-locate Locating the Send
 Function}. The detour jump (\c{jmp rel32}) takes 5 bytes. So Companion
 decodes instructions with the MinHook instruction decoder until it has
@@ -479,9 +514,29 @@ targets one of them other than the first, since such a branch would land
 inside the jump. It also refuses any instruction that the decoder doesn't
 fully understand.
 
+The x86_64 send function starts with \c{push r15; push r14; push r13}, 6
+bytes that need no adjustment. On x86_64, however, data can be addressed
+relative to the instruction pointer, so Companion adjusts the displacement
+of a \c{[rip + disp32]} operand for the trampoline's address. This only
+works if the trampoline is within 2G of the operand, and the jump back from
+the trampoline has the same limit. So Companion allocates the trampoline
+page within 1G of the function, searching for a free page below and above
+it, nearest first. The module itself can be loaded anywhere, so the jump in
+the function doesn't target the hook directly. Instead, it targets a
+\i{relay} that follows the trampoline in its page:
+
+\
+jmp    qword ptr [rip+0]
+dq     <hook>
+\
+
+If the trampoline cannot reach an operand, then Companion refuses the
+function with the \c{distance} outcome.
+
 Other threads can be entering the send function while Companion hooks it.
-So Companion writes the jump with a single \c{lock cmpxchg8b} of the aligned
-8 bytes that contain it, which means that a thread sees either the original
+So Companion writes the jump with a single compare-exchange (\c{lock
+cmpxchg8b} on i386) of the aligned 8 bytes that contain it, which means that
+a thread sees either the original
 bytes or the complete jump. The linkers align functions to 16 bytes, so the
 jump always fits into one such quadword. If the compare-exchange finds
 different bytes than the ones that Companion built the trampoline from,
@@ -495,7 +550,9 @@ The trampoline gets a page of its own, which is writable while Companion
 fills it and executable afterwards, never both at once. Note also that the
 hook realigns the stack to 16 bytes on entry. The code that GCC generates
 for the i386 System V ABI assumes this alignment and the Steam client's code
-doesn't necessarily preserve it.
+doesn't necessarily preserve it. The x86_64 ABI requires the same alignment
+and the realignment costs next to nothing, so the 64-bit hook does it as
+well.
 
 \h#linux-lookup|IW4x Lookup|
 

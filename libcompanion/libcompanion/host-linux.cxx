@@ -3,18 +3,26 @@
 
 // Linux companion host.
 //
-// The Steam launcher preloads the module (LD_PRELOAD) into the 32-bit Steam
-// client (ubuntu12_32/steam) and so also into any other process that it
-// starts along the way. The module first removes itself from LD_PRELOAD so
-// that the processes these start in turn (games, Proton, the web helper)
-// don't load it. In any process other than the Steam client that is all the
-// module does.
+// The companion program preloads the module (LD_PRELOAD) into the Steam
+// client and so also into every process on the way to it. That is the
+// 32-bit client (ubuntu12_32/steam) or the 64-bit one (steamrt64/steam).
+// The 64-bit client runs in a Steam Runtime container that a bootstrapper,
+// itself running steamrt64/steam, starts through the container tools. So
+// the executable name doesn't tell us which process is the client and the
+// processes on the way to it must keep the preload.
 //
-// Inside the Steam client the startup sequence is: publish the starting
-// status (see protocol.hxx), wait for steamclient.so to load, find the send
+// What we can tell is whether a process was started by the client, which
+// runs the Steam executable and has steamclient.so loaded. Such a process
+// (the web helper, the reaper of a game, etc.) removes the module from
+// LD_PRELOAD so that the processes it starts in turn don't load it. In any
+// process other than a Steam executable that is all the module does.
+//
+// Inside a Steam executable the startup sequence is: wait for steamclient.so
+// to load, publish the starting status (see protocol.hxx), find the send
 // function in it, install the send hook, and start the record watcher (see
 // hook-linux.hxx). Companion is then idle until a game publishes its
-// record.
+// record. The bootstrapper never loads steamclient.so, so it stays inert
+// and doesn't take the status file from the client.
 //
 // The status file also ensures there is a single companion per user. The
 // companion keeps the file locked while it runs, so a second copy (for
@@ -27,7 +35,8 @@
 #include <time.h>     // nanosleep()
 #include <dlfcn.h>    // dlopen(), dlinfo()
 #include <fcntl.h>    // open()
-#include <unistd.h>   // readlink(), pwrite(), ftruncate(), unlink(), get*uid()
+#include <unistd.h>   // readlink(), read(), pwrite(), ftruncate(), unlink(),
+                      // get*uid(), getppid()
 #include <sys/file.h> // flock()
 #include <sys/stat.h> // fstat()
 
@@ -36,7 +45,8 @@
 #include <cstdint>
 #include <cstddef>     // size_t
 #include <cstdlib>     // getenv(), setenv(), unsetenv()
-#include <cstring>     // memcpy()
+#include <cstring>     // memcpy(), memmove()
+#include <algorithm>   // min()
 #include <string_view>
 
 #include <libcompanion/elf.hxx>
@@ -169,18 +179,96 @@ namespace companion
       unsetenv ("LD_PRELOAD");
   }
 
-  // Return true if this process is the Steam client.
+  // Return true if the executable link at the path (/proc/<pid>/exe) names
+  // the Steam executable.
   //
   static bool
-  steam_client () noexcept
+  runs_steam (const char* l) noexcept
   {
     char    p[path_capacity];
-    ssize_t n (readlink ("/proc/self/exe", p, sizeof (p)));
+    ssize_t n (readlink (l, p, sizeof (p)));
 
     return n > 0                              &&
            static_cast<size_t> (n) < sizeof (p) &&
            file_name (string_view (p, static_cast<size_t> (n))) ==
              steam_executable;
+  }
+
+  // Return true if this process runs the Steam executable, which makes it
+  // the Steam client or the 64-bit client's bootstrapper (see above).
+  //
+  static bool
+  steam_client () noexcept
+  {
+    return runs_steam ("/proc/self/exe");
+  }
+
+  // /proc paths of the parent process (see client_parent()).
+  //
+  static constexpr const char* exe_format  ("/proc/%u/exe");
+  static constexpr const char* maps_format ("/proc/%u/maps");
+
+  static constexpr size_t proc_path_capacity (32);
+
+  static_assert (details::key_format_size (exe_format) <= proc_path_capacity);
+  static_assert (details::key_format_size (maps_format) <= proc_path_capacity);
+
+  // A maps line ends with the path of the file it maps, so a line that maps
+  // the Steam client library ends with this suffix.
+  //
+  static constexpr string_view client_library_suffix ("/steamclient.so\n");
+
+  static_assert (client_library_suffix.substr (
+                   1, client_library_suffix.size () - 2) ==
+                 steam_client_library);
+
+  // Return true if the parent process is the Steam client, that is, it runs
+  // the Steam executable and has steamclient.so loaded.
+  //
+  // Note that this is called before main() (see load()), so it doesn't
+  // allocate.
+  //
+  static bool
+  client_parent () noexcept
+  {
+    uint32_t pp (static_cast<uint32_t> (getppid ()));
+
+    auto e (details::format_key<char, proc_path_capacity> (exe_format, pp));
+
+    if (!runs_steam (e.data ()))
+      return false;
+
+    auto    m (details::format_key<char, proc_path_capacity> (maps_format, pp));
+    auto_fd f (open (m.data (), O_RDONLY | O_CLOEXEC));
+
+    if (f.fd == -1)
+      return false;
+
+    // The client's maps run to hundreds of kilobytes, so we search them a
+    // chunk at a time. We carry the end of each chunk over to the next one
+    // so that we also find a suffix that straddles the two.
+    //
+    char   b[4096];
+    size_t k (0); // Carried over bytes.
+
+    for (;;)
+    {
+      ssize_t r (read (f.fd, b + k, sizeof (b) - k));
+
+      if (r == -1 && errno == EINTR)
+        continue;
+
+      if (r <= 0)
+        return false;
+
+      size_t n (k + static_cast<size_t> (r));
+
+      if (string_view (b, n).find (client_library_suffix) != string_view::npos)
+        return true;
+
+      k = min (n, client_library_suffix.size () - 1);
+      memmove (b, b + n - k, k);
+    }
   }
 
   // Publish the state and the hook.
@@ -404,18 +492,21 @@ namespace companion
   static void*
   run (void*) noexcept
   {
-    if (!create_status ())
-      return nullptr;
-
+    // Only the Steam client loads its library, so we wait for it before we
+    // take the status file (see above). Note that this also means we have
+    // no status to publish the timeout with.
+    //
     const link_map* l (wait_client_library ());
 
     if (l == nullptr)
     {
-      diag ("steamclient.so was not loaded within {} minutes",
+      diag ("steamclient.so was not loaded within {} minutes, staying inert",
             load_timeout.count () / 60000);
-      publish (companion_state::unsupported);
       return nullptr;
     }
+
+    if (!create_status ())
+      return nullptr;
 
     // The first loadable segment of a shared library maps the start of the
     // file to address 0, so the load bias is the image base (see elf.hxx).
@@ -449,10 +540,16 @@ namespace companion
   [[gnu::constructor]] static void
   load () noexcept
   {
-    remove_preload ();
-
+    // A process on the way to the Steam client passes the preload on and a
+    // process that the client starts removes it (see above).
+    //
     if (!steam_client ())
+    {
+      if (client_parent ())
+        remove_preload ();
+
       return;
+    }
 
     steam_process = current_process ();
 

@@ -31,25 +31,37 @@ using namespace std;
 
 namespace companion
 {
-  // The module is loaded into the i386 Steam client, so a pointer is an
-  // i386_address (see detour.hxx).
+  // The module is loaded into the i386 (ubuntu12_32/) or the x86_64
+  // (steamrt64/) Steam client, so a pointer is the address of the matching
+  // architecture (see detour.hxx).
   //
-  static_assert (sizeof (void*) == sizeof (i386_address),
-                 "the Linux companion module is i386 only");
+#if defined(__x86_64__)
+  using process_address = x86_64_address;
 
-  static i386_address
+  static constexpr elf_machine process_machine (elf_machine::x86_64);
+#elif defined(__i386__)
+  using process_address = i386_address;
+
+  static constexpr elf_machine process_machine (elf_machine::i386);
+#else
+#  error the Linux companion module is i386 and x86_64 only
+#endif
+
+  static_assert (sizeof (void*) == sizeof (process_address));
+
+  static process_address
   address (uintptr_t a) noexcept
   {
-    return i386_address (static_cast<uint32_t> (a));
+    return process_address (a);
   }
 
-  static i386_address
+  static process_address
   address (const void* p) noexcept
   {
     return address (reinterpret_cast<uintptr_t> (p));
   }
 
-  // i386 page size (mprotect() granularity).
+  // Page size (mprotect() granularity).
   //
   static constexpr uintptr_t page_size (0x1000);
 
@@ -134,7 +146,9 @@ namespace companion
   //
   // GCC assumes the 16-byte stack alignment of the i386 System V ABI (for
   // example, for SSE spills). We don't rely on the Steam client code to
-  // preserve it, so the detour realigns the stack on entry.
+  // preserve it, so the detour realigns the stack on entry. The x86_64 ABI
+  // has the same requirement and the realignment costs next to nothing, so
+  // we keep it there as well.
   //
   [[gnu::force_align_arg_pointer]] static bool
   detour (void* c, uint32_t op, const uint8_t* d, uint32_t n) noexcept
@@ -202,36 +216,101 @@ namespace companion
     return r;
   }
 
+  // Maximum distance between the function and its trampoline on x86_64 and
+  // the step of the search for a free page within it (see
+  // allocate_trampoline()). Half of the rel32 reach leaves the trampoline
+  // room to reach the RIP-relative operands, which lie in the image around
+  // the function.
+  //
+  static constexpr uintptr_t trampoline_reach (0x40000000); // 1G
+  static constexpr uintptr_t search_step      (0x10000);    // 64K
+
+  // Allocate a writable page for the trampoline (and on x86_64 the relay,
+  // see detour.hxx) and return NULL on failure.
+  //
+  // On x86_64 the page must be within trampoline_reach of the function at p.
+  // We look for a free page below and above the function, nearest first,
+  // with MAP_FIXED_NOREPLACE, which fails rather than replace an existing
+  // mapping. A kernel older than 4.17 doesn't know the flag and treats the
+  // address as a hint, in which case we unmap a page that lands elsewhere
+  // and keep looking.
+  //
+  static void*
+  allocate_trampoline ([[maybe_unused]] const uint8_t* p) noexcept
+  {
+    auto map ([] (uintptr_t h) -> void*
+    {
+      int f (MAP_PRIVATE | MAP_ANONYMOUS);
+
+      if (h != 0)
+        f |= MAP_FIXED_NOREPLACE;
+
+      void* m (mmap (reinterpret_cast<void*> (h),
+                     page_size,
+                     PROT_READ | PROT_WRITE,
+                     f,
+                     -1,
+                     0));
+
+      return m != MAP_FAILED ? m : nullptr;
+    });
+
+#if defined(__x86_64__)
+    uintptr_t a (reinterpret_cast<uintptr_t> (p) & ~(search_step - 1));
+
+    for (uintptr_t d (search_step); d <= trampoline_reach; d += search_step)
+    {
+      // The address space starts at 0 and the user part ends far below
+      // 2^64, so we skip the candidates that would wrap.
+      //
+      const uintptr_t hs[] {a > d ? a - d : 0, a + d};
+
+      for (uintptr_t h: hs)
+      {
+        void* m (h != 0 ? map (h) : nullptr);
+
+        if (m == nullptr)
+          continue;
+
+        if (reinterpret_cast<uintptr_t> (m) == h)
+          return m;
+
+        munmap (m, page_size);
+      }
+    }
+
+    return nullptr;
+#else
+    return map (0);
+#endif
+  }
+
   bool
   install_send_hook (const elf_image& x, uint32_t f) noexcept
   {
     elf_function       fn (find_function (x, f));
     const elf_segment* sg (find_segment (x, fn.address, fn.size));
 
+    LIBCOMPANION_PRE (x.machine == process_machine);
     LIBCOMPANION_PRE (f != 0 && fn.address == f);
     LIBCOMPANION_PRE (sg != nullptr && sg->executable && !sg->writable);
-
-    // Allocate a separate page for the trampoline. It is writable while we
-    // fill it and executable afterwards, never both at once.
-    //
-    void* m (mmap (nullptr,
-                   page_size,
-                   PROT_READ | PROT_WRITE,
-                   MAP_PRIVATE | MAP_ANONYMOUS,
-                   -1,
-                   0));
-
-    if (m == MAP_FAILED)
-    {
-      diag ("unable to allocate the trampoline: {}", last_error ());
-      return false;
-    }
 
     // The image bytes are the live code, so the image base is the load
     // address and p points to the function itself.
     //
     const uint8_t* b (x.data.data ());
     uint8_t*       p (const_cast<uint8_t*> (b) + f);
+
+    // Allocate a separate page for the trampoline. It is writable while we
+    // fill it and executable afterwards, never both at once.
+    //
+    void* m (allocate_trampoline (p));
+
+    if (m == nullptr)
+    {
+      diag ("unable to allocate the trampoline: {}", last_error ());
+      return false;
+    }
 
     trampoline     t;
     detour_outcome o (build_trampoline (x,
@@ -250,6 +329,21 @@ namespace companion
 
     memcpy (m, t.code, t.size);
 
+    // On x86_64 the jump in the function targets the relay, which follows
+    // the trampoline in its page (see detour.hxx).
+    //
+#if defined(__x86_64__)
+    uint8_t* rp (static_cast<uint8_t*> (m) + trampoline_capacity);
+    uint8_t  r[relay_size];
+
+    encode_relay (address (reinterpret_cast<uintptr_t> (&detour)), r);
+    memcpy (rp, r, relay_size);
+
+    process_address target (address (rp));
+#else
+    process_address target (address (reinterpret_cast<uintptr_t> (&detour)));
+#endif
+
     if (mprotect (m, page_size, PROT_READ | PROT_EXEC) != 0)
     {
       diag ("unable to make the trampoline executable: {}", last_error ());
@@ -265,9 +359,7 @@ namespace companion
     self = current_process ();
 
     uint8_t j[jump_size];
-    encode_jump (address (p),
-                 address (reinterpret_cast<uintptr_t> (&detour)),
-                 j);
+    encode_jump (address (p), target, j);
 
     if (!write_jump (p, j))
     {

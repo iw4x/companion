@@ -39,13 +39,15 @@ namespace companion
      The module is preloaded from the \cb{lib/companion/} directory of the
      installation that \cb{companion} belongs to, specifically, from its
      subdirectory named after the dynamic linker's \cb{$PLATFORM} token (see
-     \cb{ld.so(8)}). In the 32-bit Steam client this token expands to
-     \cb{i686}, which contains the module. In the 64-bit programs that start
-     the client it expands to \cb{x86_64}, \cb{haswell}, or \cb{xeon_phi},
-     each of which contains an empty 64-bit stand-in that keeps the dynamic
-     linker of these programs from warning about the preload. Note that the
-     module removes itself from \cb{LD_PRELOAD} as it loads, so the processes
-     that the client starts, such as Proton and the game, don't inherit it.
+     \cb{ld.so(8)}). In the 32-bit Steam client (\cb{ubuntu12_32/steam})
+     this token expands to \cb{i686}, which contains the 32-bit module. In
+     the 64-bit client (\cb{steamrt64/steam}) and in the other 64-bit
+     programs it expands to \cb{x86_64}, \cb{haswell}, or \cb{xeon_phi},
+     each of which contains the 64-bit module. The programs on the way to the
+     client, such as the Steam Runtime container tools, pass the preload on.
+     Note that the module removes itself from \cb{LD_PRELOAD} in the
+     processes that the client starts, so the processes that these start in
+     turn, such as Proton and the game, don't inherit it.
 
      The dynamic linker splits \cb{LD_PRELOAD} at spaces and colons and
      provides no way to escape them. If the module directory contains either,
@@ -103,12 +105,12 @@ namespace companion
 
      \li|\c{\i{prefix}\b{/lib/companion/i686/libcompanion.so}}
 
-     Companion module.|
+     Companion module for the 32-bit Steam client.|
 
      \li|\c{\i{prefix}\b{/lib/companion/x86_64/libcompanion.so}}
 
-     Empty 64-bit stand-in. The \cb{haswell/} and \cb{xeon_phi/}
-     subdirectories contain the same stand-in.|
+     Companion module for the 64-bit Steam client. The \cb{haswell/} and
+     \cb{xeon_phi/} subdirectories contain the same module.|
 
      \li|\c{\b{/dev/shm/companion.}\i{uid}}
 

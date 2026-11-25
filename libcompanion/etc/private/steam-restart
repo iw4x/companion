@@ -15,9 +15,8 @@
 # --install <config>
 #
 #   Install from the build configuration <config> into the prefix before
-#   restarting. Specify both the i386 configuration (the module) and the
-#   x86_64 configuration (the module's 64-bit stand-in and the companion
-#   program).
+#   restarting. Specify both the i386 configuration (the 32-bit module) and
+#   the x86_64 configuration (the 64-bit module and the companion program).
 #   For example:
 #
 #   libcompanion/etc/private/steam-restart --install ../companion-gcc32 \
@@ -109,7 +108,8 @@ function running ()
 }
 
 # Return true if the process's executable is named steam (for example,
-# ubuntu12_32/steam). For a steam script the executable is the interpreter.
+# ubuntu12_32/steam and steamrt64/steam). For a steam script the executable
+# is the interpreter.
 #
 function client () # <pid>
 {
@@ -118,7 +118,7 @@ function client () # <pid>
   [ -n "$e" -a "$(basename "$e")" = steam ]
 }
 
-# Install the module and its stand-in, the program, and their legal notices.
+# Install the modules, the program, and their legal notices.
 # The filter excludes the library (the module contains it) and the
 # development files. Note that the program from the configuration installed
 # last replaces the others.

@@ -82,28 +82,27 @@ libs{companion64}: {hxx txx cxx}{*-win32} libul{companion}
 if ($tsys == 'mingw32')
   libs{companion64}: cxx.loptions += -static
 
-# The Linux module is preloaded into the 32-bit Steam client from
-# lib/companion/$PLATFORM/ (see preload.hxx). In the 64-bit programs that
-# start the client $PLATFORM is x86_64, haswell, or xeon_phi, and the
-# directory contains an empty stand-in (see stub-linux.c). These libraries
-# share the file name, so we build each in the subdirectory that we install
-# it into, with the name prefix and suffix fixed as for the Windows module.
+# The Linux module is preloaded into the Steam client from
+# lib/companion/$PLATFORM/ (see preload.hxx). In the 32-bit client
+# $PLATFORM is i686 and in the 64-bit one it is x86_64, haswell, or
+# xeon_phi, depending on the CPU. These libraries share the file name, so we
+# build each in the subdirectory that we install it into, with the name
+# prefix and suffix fixed as for the Windows module. The x86_64 ones are the
+# same module built three times.
 #
-./: i686/libs{companion}: include = ($linux && $i386)
+linux_platforms =
 
-i686/libs{companion}: {hxx txx cxx}{*-linux} {hxx cxx}{glibc} \
-                      hxx{glibc-i386} libul{companion} fsdir{i686/}
+if ($linux && $i386)
+  linux_platforms = i686
+elif ($linux && $x86_64)
+  linux_platforms = x86_64 haswell xeon_phi
+
+for p: $linux_platforms
 {
-  bin.lib.prefix = lib
-  bin.lib.suffix = ''
-  install        = lib/companion/i686/
-}
+  ./: $p/libs{companion}
 
-for p: x86_64 haswell xeon_phi
-{
-  ./: $p/libs{companion}: include = ($linux && $x86_64)
-
-  $p/libs{companion}: c{stub-linux} fsdir{$p/}
+  $p/libs{companion}: {hxx txx cxx}{*-linux} {hxx cxx}{glibc} \
+                      hxx{glibc-i386 glibc-x86_64} libul{companion} fsdir{$p/}
   {
     bin.lib.prefix = lib
     bin.lib.suffix = ''
@@ -119,16 +118,19 @@ for p: x86_64 haswell xeon_phi
 # The Steam Runtime's libstdc++ can predate the one we build with, so the
 # module carries its own runtime.
 #
-i686/libs{companion}: file{companion.map}: include = adhoc
-
-i686/libs{companion}:
+for p: $linux_platforms
 {
-  cxx.loptions += -static-libstdc++ -static-libgcc \
-                  "-Wl,--version-script=$src_base/companion.map"
-  cxx.libs += -ldl
-}
+  $p/libs{companion}: file{companion.map}: include = adhoc
 
-i686/libs{companion}: testscript{glibc}
+  $p/libs{companion}:
+  {
+    cxx.loptions += -static-libstdc++ -static-libgcc \
+                    "-Wl,--version-script=$src_base/companion.map"
+    cxx.libs += -ldl
+  }
+
+  $p/libs{companion}: testscript{glibc}
+}
 
 # Nothing links the modules, so we don't install their development files.
 #

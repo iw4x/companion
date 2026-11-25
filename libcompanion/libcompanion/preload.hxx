@@ -11,11 +11,13 @@ namespace companion
   // share.
   //
   // The module is installed into the preload_directory subdirectory of the
-  // library installation directory, in the preload_platform subdirectory as
-  // preload_file. The companion program preloads it as
-  // <directory>/$PLATFORM/<file>, which the dynamic linker expands to
-  // preload_platform in the 32-bit Steam client (see the libcompanion
-  // buildfile for the stand-ins in the other platform subdirectories).
+  // library installation directory, in a subdirectory for each $PLATFORM
+  // as preload_file. The companion program preloads it as
+  // <directory>/$PLATFORM/<file>, which the dynamic linker expands to i686
+  // in the 32-bit Steam client and to x86_64, haswell, or xeon_phi in the
+  // 64-bit one (see the libcompanion buildfile). The companion program
+  // checks the installation by the preload_platform module, which every
+  // installation has.
   //
   inline constexpr std::string_view preload_directory ("companion");
   inline constexpr std::string_view preload_platform  ("i686");

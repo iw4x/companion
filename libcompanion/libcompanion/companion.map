@@ -3,7 +3,7 @@
  */
 
 /* Linux companion module version script. It makes every symbol local (see
- * i686/libs{companion} in the buildfile).
+ * the Linux modules in the buildfile).
  */
 {
   local: *;
