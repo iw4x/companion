@@ -28,11 +28,12 @@ namespace companion
 {
   // /proc path formats for format_key() (see name.hxx).
   //
-  static constexpr const char* stat_format        ("/proc/%u/stat");
-  static constexpr const char* status_format      ("/proc/%u/status");
-  static constexpr const char* task_format        ("/proc/%u/task");
-  static constexpr const char* environment_format ("/proc/%u/environ");
-  static constexpr const char* root_format        ("/proc/%u/root");
+  static constexpr const char* stat_format         ("/proc/%u/stat");
+  static constexpr const char* status_format       ("/proc/%u/status");
+  static constexpr const char* task_format         ("/proc/%u/task");
+  static constexpr const char* environment_format  ("/proc/%u/environ");
+  static constexpr const char* root_format         ("/proc/%u/root");
+  static constexpr const char* command_line_format ("/proc/%u/cmdline");
 
   static constexpr size_t proc_path_capacity (32);
 
@@ -47,6 +48,8 @@ namespace companion
   static_assert (details::key_format_size (environment_format) <=
                  proc_path_capacity);
   static_assert (details::key_format_size (root_format) <=
+                 proc_path_capacity);
+  static_assert (details::key_format_size (command_line_format) <=
                  proc_path_capacity);
 
   static proc_path
@@ -339,13 +342,13 @@ namespace companion
     return process_id (static_cast<uint32_t> (l.l_pid));
   }
 
-  // Read the wineserver's record file (see proc_source in the header).
+  // Read the game's file in /dev/shm, which must be a regular file owned by
+  // the current user (see proc_source in the header).
   //
   static size_t
-  read_record (process_id p, mutable_bytes b) noexcept
+  read_game_file (const char* p, mutable_bytes b) noexcept
   {
-    auto_fd f (open (unix_record_path (p).data (),
-                     O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    auto_fd f (open (p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
 
     if (f.fd == -1)
       return 0;
@@ -358,6 +361,94 @@ namespace companion
       return 0;
 
     return read_all (f.fd, b);
+  }
+
+  static size_t
+  read_record (process_id p, mutable_bytes b) noexcept
+  {
+    return read_game_file (unix_record_path (p).data (), b);
+  }
+
+  static size_t
+  read_executable (process_id p, mutable_bytes b) noexcept
+  {
+    return read_game_file (unix_executable_path (p).data (), b);
+  }
+
+  static size_t
+  read_command_line (process_id p, mutable_bytes b) noexcept
+  {
+    return read_path (format_proc (command_line_format, p).data (), b);
+  }
+
+  // Write the pids of the executable files in /dev/shm to the buffer, each
+  // followed by a space (see proc_source in the header). A name whose pid
+  // is not all digits is skipped here and one with too many digits by the
+  // parser.
+  //
+  static size_t
+  read_executables (mutable_bytes b) noexcept
+  {
+    auto_fd d (open (unix_record_directory,
+                     O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+
+    if (d.fd == -1)
+      return 0;
+
+    string_view           x (unix_executable_prefix);
+    alignas (8) uint8_t   e[dirent_buffer_size];
+    size_t                n (0);
+
+    for (;;)
+    {
+      ssize_t r (syscall (SYS_getdents64, d.fd, e, sizeof (e)));
+
+      if (interrupted (r))
+        continue;
+
+      if (r <= 0)
+        return n;
+
+      for (size_t i (0); i < static_cast<size_t> (r); )
+      {
+        const uint8_t* y (e + i);
+        string_view    t (reinterpret_cast<const char*> (y) +
+                          dirent_name_offset);
+
+        i += load16 (y + dirent_size_offset);
+
+        if (!t.starts_with (x))
+          continue;
+
+        t.remove_prefix (x.size ());
+
+        if (t.empty () ||
+            t.find_first_not_of ("0123456789") != string_view::npos)
+          continue;
+
+        // Stop once the list doesn't fit (see read_all() for the size).
+        //
+        if (t.size () + 1 > b.size () - n)
+          return b.size () + 1;
+
+        memcpy (b.data () + n, t.data (), t.size ());
+        n += t.size ();
+        b[n++] = ' ';
+      }
+    }
+  }
+
+  // Compare the two paths by the file that they resolve to in our root.
+  //
+  static bool
+  same_file (const char* x, const char* y) noexcept
+  {
+    struct stat a, b;
+
+    return stat (x, &a) == 0      &&
+           stat (y, &b) == 0      &&
+           a.st_dev == b.st_dev   &&
+           a.st_ino == b.st_ino;
   }
 
   // Steam library list, relative to the Steam root directory, and the room
@@ -512,5 +603,9 @@ namespace companion
     &read_environment,
     &read_record,
     &read_wineserver,
-    &read_compat_wineserver};
+    &read_compat_wineserver,
+    &read_command_line,
+    &read_executables,
+    &read_executable,
+    &same_file};
 }

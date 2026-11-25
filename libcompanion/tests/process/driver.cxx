@@ -8,7 +8,7 @@
 #include <utility>   // pair, make_pair()
 #include <sstream>
 #include <iostream>
-#include <algorithm> // min()
+#include <algorithm> // min(), ranges::find()
 #include <stdexcept> // runtime_error
 
 #include <libcompanion/types.hxx>
@@ -69,6 +69,20 @@
 //
 //   Make <wineserver> the app's compatdata prefix's wineserver.
 //
+// command <pid> <argument>...
+//
+//   Append the arguments, each terminated with NUL, to the process's
+//   command line.
+//
+// executable <pid> <start> <path>
+//
+//   Add the wineserver process's executable file.
+//
+// alias <path> <path>
+//
+//   Make the two paths name the same file (a path always names the same
+//   file as itself).
+//
 using namespace std;
 using namespace companion;
 
@@ -79,6 +93,12 @@ static map<uint32_t, string> statuses;
 static map<uint32_t, string> children;
 static map<uint32_t, string> records;
 static map<uint32_t, string> environments;
+static map<uint32_t, string> command_lines;
+static map<uint32_t, string> executables;
+
+// Pairs of paths that name the same file.
+//
+static vector<pair<string, string>> aliases;
 
 // Wineservers keyed by pid and prefix.
 //
@@ -154,6 +174,41 @@ read_compat_wineserver (uint32_t a) noexcept
   auto i (compat_wineservers.find (a));
   return process_id (i != compat_wineservers.end () ? i->second : 0);
 }
+
+static size_t
+read_command_line (process_id p, mutable_bytes b) noexcept
+{
+  return read_file (command_lines, p, b);
+}
+
+static size_t
+read_executables (mutable_bytes b) noexcept
+{
+  string s;
+
+  for (const auto& e: executables)
+    s += to_string (e.first) + ' ';
+
+  memcpy (b.data (), s.data (), min (s.size (), b.size ()));
+  return s.size ();
+}
+
+static size_t
+read_executable (process_id p, mutable_bytes b) noexcept
+{
+  return read_file (executables, p, b);
+}
+
+static bool
+same_file (const char* x, const char* y) noexcept
+{
+  string a (x), b (y);
+
+  return a == b ||
+         ranges::find (aliases, make_pair (a, b)) != aliases.end () ||
+         ranges::find (aliases, make_pair (b, a)) != aliases.end ();
+}
+
 // Parse a decimal number.
 //
 static uint64_t
@@ -277,6 +332,26 @@ record_content (uint32_t p, uint64_t start, uint32_t app, const string& i)
   return string (reinterpret_cast<const char*> (&x), sizeof (x));
 }
 
+// Return the executable file content.
+//
+static string
+executable_content (uint32_t p, uint64_t start, const string& path)
+{
+  if (path.size () >= executable_capacity)
+    throw runtime_error ("executable path too long");
+
+  unix_executable x {};
+  x.magic           = unix_executable_magic;
+  x.version         = unix_executable_version;
+  x.size            = sizeof (unix_executable);
+  x.process_id      = p;
+  x.start_time_low  = static_cast<uint32_t> (start);
+  x.start_time_high = static_cast<uint32_t> (start >> 32);
+  memcpy (x.path, path.data (), path.size ());
+
+  return string (reinterpret_cast<const char*> (&x), sizeof (x));
+}
+
 // Verify the command argument count.
 //
 static void
@@ -378,6 +453,27 @@ parse (const vector<string>& w)
     arity (w, 2, 2);
     compat_wineservers[number (w[1])] = number (w[2]);
   }
+  else if (c == "command")
+  {
+    arity (w, 1, 64);
+
+    string& s (command_lines[number (w[1])]);
+
+    for (size_t i (2); i != w.size (); ++i)
+      (s += w[i]) += '\0';
+  }
+  else if (c == "executable")
+  {
+    arity (w, 3, 3);
+
+    uint32_t p (number (w[1]));
+    executables[p] = executable_content (p, number64 (w[2]), w[3]);
+  }
+  else if (c == "alias")
+  {
+    arity (w, 2, 2);
+    aliases.emplace_back (w[1], w[2]);
+  }
   else
     throw runtime_error ("invalid command '" + c + '\'');
 }
@@ -407,7 +503,11 @@ try
                           &read_environment,
                           &read_record,
                           &read_wineserver,
-                          &read_compat_wineserver};
+                          &read_compat_wineserver,
+                          &read_command_line,
+                          &read_executables,
+                          &read_executable,
+                          &same_file};
 
   registration   r;
   search_outcome o (find_registration (s,

@@ -45,11 +45,14 @@ namespace companion
   object_name
   record_event_name (process_id steam) noexcept;
 
-  // Linux record file path of the game (identified by its wineserver) and
-  // Linux status file path of the user.
+  // Linux record and executable file paths of the game (identified by its
+  // wineserver) and Linux status file path of the user.
   //
   unix_path
   unix_record_path (process_id wineserver) noexcept;
+
+  unix_path
+  unix_executable_path (process_id wineserver) noexcept;
 
   unix_path
   unix_status_path (user_id) noexcept;

@@ -472,3 +472,101 @@ $* <=../steam >'none'
     compat 10190 200
     EOI
 }}
+
+: executable
+:
+: Test the game's wineserver found by the reported process's first
+: argument, which is what is left if the prefix is not in compatdata (see
+: process.hxx).
+:
+{{
+  +cat ../steam - <<EOI >=tree
+    process 200 1 2000
+    record 200 2000 10190 IW4x
+    EOI
+
+  : found
+  :
+  cat ../tree - <<EOI | $* >'found 10190 IW4x'
+    command 100 steam.exe /games/iw4x.exe -dedicated
+    executable 200 2000 /games/iw4x.exe
+    EOI
+
+  : alias
+  :
+  : Test a path that differs from the argument but names the same file.
+  :
+  cat ../tree - <<EOI | $* >'found 10190 IW4x'
+    command 100 steam.exe /games/iw4x.exe
+    executable 200 2000 /link/iw4x.exe
+    alias /games/iw4x.exe /link/iw4x.exe
+    EOI
+
+  : other
+  :
+  cat ../tree - <<EOI | $* >'none'
+    command 100 steam.exe /games/iw4x.exe
+    executable 200 2000 /games/other.exe
+    EOI
+
+  : stale
+  :
+  : Test an executable file left over from an earlier wineserver with the
+  : same pid.
+  :
+  cat ../tree - <<EOI | $* >'none'
+    command 100 steam.exe /games/iw4x.exe
+    executable 200 1999 /games/iw4x.exe
+    EOI
+
+  : gone
+  :
+  : Test an exited wineserver's executable file, which doesn't make the
+  : match ambiguous.
+  :
+  cat ../tree - <<EOI | $* >'found 10190 IW4x'
+    command 100 steam.exe /games/iw4x.exe
+    executable 200 2000 /games/iw4x.exe
+    executable 300 3000 /games/iw4x.exe
+    EOI
+
+  : ambiguous
+  :
+  : Test two running games with the same executable.
+  :
+  cat ../tree - <<EOI | $* >'none'
+    command 100 steam.exe /games/iw4x.exe
+    executable 200 2000 /games/iw4x.exe
+    process 300 1 3000
+    record 300 3000 10190 IW4x
+    executable 300 3000 /games/iw4x.exe
+    EOI
+
+  : relative
+  :
+  : Test a relative first argument, which we can't resolve.
+  :
+  cat ../tree - <<EOI | $* >'none'
+    command 100 steam.exe iw4x.exe
+    executable 200 2000 iw4x.exe
+    EOI
+
+  : argument
+  :
+  : Test a command line without arguments.
+  :
+  cat ../tree - <<EOI | $* >'none'
+    command 100 steam.exe
+    executable 200 2000 /games/iw4x.exe
+    EOI
+
+  : record
+  :
+  : Test a matching executable whose wineserver has no record.
+  :
+  cat ../../steam - <<EOI | $* >'none'
+    process 200 1 2000
+    command 100 steam.exe /games/iw4x.exe
+    executable 200 2000 /games/iw4x.exe
+    EOI
+}}

@@ -36,6 +36,13 @@ namespace companion
   }
 
   unix_path
+  unix_executable_path (process_id p) noexcept
+  {
+    return details::format_key<char, unix_path_capacity> (
+      unix_executable_format, value (p));
+  }
+
+  unix_path
   unix_status_path (user_id u) noexcept
   {
     return details::format_key<char, unix_path_capacity> (

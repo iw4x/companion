@@ -4,6 +4,7 @@
 #include <libcompanion/process.hxx>
 
 #include <charconv>    // from_chars()
+#include <cstring>     // memcpy(), memchr()
 #include <concepts>
 #include <algorithm>   // min()
 #include <string_view>
@@ -424,6 +425,130 @@ namespace companion
     return value (w) != 0 && find_record (s, w, b, r);
   }
 
+  // Return the first argument of the command line (each argument is
+  // NUL-terminated) or an empty view if there is none. The result is
+  // NUL-terminated.
+  //
+  static string_view
+  first_argument (string_view s) noexcept
+  {
+    size_t e (s.find ('\0'));
+
+    if (e == string_view::npos)
+      return string_view ();
+
+    s.remove_prefix (e + 1);
+    e = s.find ('\0');
+
+    return e != string_view::npos ? s.substr (0, e) : string_view ();
+  }
+
+  // Decode the wineserver's executable file, checking its start time, and
+  // return its path, which points into x and is NUL-terminated. Return an
+  // empty view if the file is not such a file. The caller checks that the
+  // file size is exact (see decode_unix_record() for why).
+  //
+  static string_view
+  decode_executable (bytes b,
+                     process_id w,
+                     start_time t,
+                     unix_executable& x) noexcept
+  {
+    LIBCOMPANION_PRE (b.size () == sizeof (x));
+
+    memcpy (&x, b.data (), sizeof (x));
+
+    uint64_t s (static_cast<uint64_t> (x.start_time_high) << 32 |
+                x.start_time_low);
+
+    if (x.magic      != unix_executable_magic   ||
+        x.version    != unix_executable_version ||
+        x.size       != sizeof (x)              ||
+        x.process_id != value (w)               ||
+        s            != value (t))
+      return string_view ();
+
+    const void* e (memchr (x.path, '\0', sizeof (x.path)));
+
+    if (e == nullptr)
+      return string_view ();
+
+    string_view p (x.path,
+                   static_cast<size_t> (static_cast<const char*> (e) -
+                                        x.path));
+
+    return p.starts_with ('/') ? p : string_view ();
+  }
+
+  // Look up the record of the wineserver whose executable file names the
+  // reported process's first argument (see the header for background).
+  //
+  static bool
+  find_executable_record (const process_source& s,
+                          process_id p,
+                          mutable_bytes b,
+                          registration& r) noexcept
+  {
+    // Get the executable from the command line. We only need its first two
+    // arguments, so a command line that doesn't fit is fine.
+    //
+    uint8_t     c[2 * executable_capacity];
+    bool        f;
+    string_view a (first_argument (read (s.command_line,
+                                         p,
+                                         mutable_bytes (c),
+                                         f)));
+
+    if (!a.starts_with ('/'))
+      return false;
+
+    // Get the wineservers with executable files. A list that doesn't fit is
+    // handled as the children list.
+    //
+    uint8_t l[proc_file_capacity];
+    size_t  n (s.executables (mutable_bytes (l)));
+
+    process_queue q;
+    q.head = 0;
+    q.count = 0;
+    q.overflow = false;
+
+    parse_children (string_view (reinterpret_cast<const char*> (l),
+                                 min (n, sizeof (l))),
+                    n <= sizeof (l),
+                    q);
+
+    // Find the executable's wineserver, making sure there is only one.
+    // Note that the files left over from the games that crashed don't match
+    // since their wineservers are gone.
+    //
+    uint8_t         e[sizeof (unix_executable)];
+    unix_executable d;
+    process_id      m {};
+
+    for (uint16_t i (0); i != q.count; ++i)
+    {
+      process_id   w (q.items[i]);
+      process_stat t;
+
+      if (!read_stat (s, w, b, t) ||
+          s.executable (w, mutable_bytes (e)) != sizeof (e))
+        continue;
+
+      string_view x (decode_executable (bytes (e), w, t.start, d));
+
+      if (x.empty () || !s.same_file (a.data (), x.data ()))
+        continue;
+
+      if (value (m) != 0)
+        return false;
+
+      m = w;
+    }
+
+    return value (m) != 0 && find_record (s, m, b, r);
+  }
+
   // CGameID game types (see cgame_id).
   //
   static constexpr uint64_t game_type_app      (0);
@@ -503,6 +628,12 @@ namespace companion
     // left with if we cannot read the environment (see the header).
     //
     if (find_compat_record (s, g, b, r))
+      return o = search_outcome::found;
+
+    // Try the game's wineserver by the reported process's executable, which
+    // also covers the prefixes elsewhere (see the header).
+    //
+    if (find_executable_record (s, p, b, r))
       return o = search_outcome::found;
 
     return o = q.overflow ? search_outcome::overflow : search_outcome::none;

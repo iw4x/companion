@@ -41,6 +41,14 @@ namespace companion
   // for a non-Steam shortcut, the shortcut's app id. So if both of the above
   // find nothing, we try the wineserver of this prefix.
   //
+  // A launcher can also keep its prefixes elsewhere (umu, Lutris, etc). The
+  // command line is readable across the namespaces, though, and Proton runs
+  // its steam.exe stub with the game's executable as the first argument. So
+  // as a last resort we look for an executable file (see unix_executable in
+  // protocol.hxx) that names the same file and try its wineserver's record.
+  // If two running games name the same file, we can't tell which one Steam
+  // reports and use neither.
+  //
   // The search and the parsing of the /proc file formats only depend on
   // the file contents. The caller provides the reading functions (see
   // process_source): the Linux platform layer in Companion and a
@@ -124,6 +132,24 @@ namespace companion
     // such a prefix or we can't determine it.
     //
     process_id (*compat_wineserver) (std::uint32_t app) noexcept;
+
+    // Process command line in /proc (NUL-terminated arguments).
+    //
+    std::size_t (*command_line) (process_id, mutable_bytes) noexcept;
+
+    // Wineservers that have an executable file, as a list of pids each
+    // followed by a space (the format of the children list).
+    //
+    std::size_t (*executables) (mutable_bytes) noexcept;
+
+    // Wineserver's executable file (see unix_executable_path()). The same
+    // requirements as for the record file apply.
+    //
+    std::size_t (*executable) (process_id wineserver, mutable_bytes) noexcept;
+
+    // Return true if the two absolute paths name the same file.
+    //
+    bool (*same_file) (const char*, const char*) noexcept;
   };
 
   // Return the app id that names the compatdata directory of the game (the

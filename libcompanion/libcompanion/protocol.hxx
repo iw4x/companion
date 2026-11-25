@@ -110,6 +110,43 @@ namespace companion
   static_assert (offsetof (unix_record, app_id) == 24);
   static_assert (offsetof (unix_record, extra_info) == 28);
 
+  // Linux executable record.
+  //
+  // A game running under a Proton started outside of Steam (for example, by
+  // a launcher) is reported with Proton's steam.exe stub. The 64-bit Steam
+  // client runs in a container from which it cannot read the stub's
+  // environment and so cannot find the stub's Wine prefix, but it can read
+  // the stub's command line, whose first argument is the game's executable.
+  // So the game also publishes the Unix path of its executable, keyed by the
+  // same wineserver as its record (see unix_executable_format).
+  //
+  // We keep the record as is and publish the executable in a second file
+  // next to it. This way an older companion still reads the record of a
+  // newer game and a newer companion still reads the record of an older
+  // game, which keeps working wherever it did before. The game writes the
+  // executable file before the record and removes it after.
+  //
+  inline constexpr std::uint32_t unix_executable_magic   (0x45345749); // "IW4E"
+  inline constexpr std::uint32_t unix_executable_version (1);
+
+  // Maximum executable path size with the NUL (Linux PATH_MAX).
+  //
+  inline constexpr std::size_t executable_capacity (4096);
+
+  struct unix_executable
+  {
+    std::uint32_t magic;
+    std::uint32_t version;
+    std::uint32_t size;
+    std::uint32_t process_id;      // Wineserver pid (game's pid namespace).
+    std::uint32_t start_time_low;  // Wineserver /proc/<pid>/stat field 22.
+    std::uint32_t start_time_high;
+    char          path[executable_capacity]; // NUL-terminated.
+  };
+
+  static_assert (sizeof (unix_executable) == 24 + executable_capacity);
+  static_assert (offsetof (unix_executable, path) == 24);
+
   // Companion state as published in the status.
   //
   enum class companion_state: std::uint32_t
@@ -214,8 +251,13 @@ namespace companion
   inline constexpr const char* unix_status_format (
     "/dev/shm/companion.%u");
 
+  inline constexpr const char* unix_executable_format (
+    "/dev/shm/companion-executable.%u");
+
   inline constexpr const char* unix_record_directory ("/dev/shm");
   inline constexpr const char* unix_record_prefix    ("companion-presence.");
+  inline constexpr const char* unix_executable_prefix (
+    "companion-executable.");
 
   // Game-side paths of the same files as swprintf() formats with an
   // unsigned int argument.
@@ -225,6 +267,9 @@ namespace companion
 
   inline constexpr const wchar_t* wine_status_format (
     L"\\\\?\\unix\\dev\\shm\\companion.%u");
+
+  inline constexpr const wchar_t* wine_executable_format (
+    L"\\\\?\\unix\\dev\\shm\\companion-executable.%u");
 
   inline constexpr std::size_t unix_path_capacity (64);
 }

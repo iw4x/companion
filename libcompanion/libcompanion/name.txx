@@ -104,5 +104,9 @@ namespace companion
                    unix_path_capacity);
     static_assert (key_format_size (wine_status_format) <=
                    unix_path_capacity);
+    static_assert (key_format_size (unix_executable_format) <=
+                   unix_path_capacity);
+    static_assert (key_format_size (wine_executable_format) <=
+                   unix_path_capacity);
   }
 }

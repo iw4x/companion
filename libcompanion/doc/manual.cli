@@ -614,6 +614,18 @@ of the Steam libraries that \c{steamapps/libraryfolders.vdf} lists. Here
 shortcut's app id, which Steam reports in the upper 32 bits of the game id.
 Companion then finds this prefix's \c{wineserver} through the lock as above.
 
+Other launchers (umu, Lutris, etc) keep their prefixes elsewhere. What still
+works across the namespaces is the command line: Proton starts
+\c{steam.exe} with the game's executable as the first argument. So IW4x also
+publishes the Unix path of its executable next to its record (see
+\l{#protocol-record Registration Record}) and, as a last resort, Companion
+looks for the executable file whose path names the same file as this
+argument. It compares the two by device and inode numbers, so a path through
+a symlink, such as \c{~/.steam/steam}, still matches. Then it tries the
+record with the same \c{wineserver} process id. If two running games have
+the same executable, Companion can't tell which one Steam reports and uses
+neither.
+
 \h#linux-glibc|glibc Compatibility|
 
 The module runs in the Steam client and therefore with the glibc of the
@@ -780,6 +792,27 @@ struct unix_record
   uint32_t start_time_high;
   uint32_t app_id;
   char     extra_info[64];
+};
+\
+
+IW4x also publishes the Unix path of its executable in the
+\c{/dev/shm/companion-executable.}\i{pid} file, which Companion uses when it
+can't find the Wine prefix (see \l{#linux-lookup IW4x Lookup}). We keep the
+record as is and publish the path in a separate file, so an older Companion
+still reads the record of a newer IW4x and a newer Companion the record of
+an older IW4x. IW4x writes this file in one go before the record and removes
+it after the record:
+
+\
+struct unix_executable
+{
+  uint32_t magic;           // 0x45345749 (\"IW4E\")
+  uint32_t version;         // 1
+  uint32_t size;            // 4120
+  uint32_t process_id;      // wineserver process id.
+  uint32_t start_time_low;  // wineserver start time.
+  uint32_t start_time_high;
+  char     path[4096];      // Absolute path, NUL-terminated.
 };
 \
 
