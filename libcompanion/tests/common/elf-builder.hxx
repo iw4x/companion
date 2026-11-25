@@ -15,11 +15,15 @@
 #undef NDEBUG
 #include <cassert>
 
-// Mapped i386 ELF32 shared object builder for the elf, locate, and detour
-// tests.
+// Mapped i386 ELF32 and x86_64 ELF64 shared object builder for the elf,
+// locate, and detour tests.
 //
 // The image is described with one command per line in any order. All the
 // numbers are in hex. The commands are:
+//
+// class 32|64
+//
+//   Build an i386 ELF32 (the default) or an x86_64 ELF64 shared object.
 //
 // segment r|rw|rx|- <address> <size>
 //
@@ -46,7 +50,8 @@ namespace elf_builder
   // Image layout.
   //
   // The layout is fixed so that the tests can patch specific bytes. The ELF
-  // header is at 0 followed by the 32-byte program headers starting at 34:
+  // header is at 0 followed by the program headers, which are 20 bytes each
+  // starting at 34 in ELF32 and 38 bytes each starting at 40 in ELF64:
   //
   // 0      headers segment (r, [0, 1000))
   // 1...   described segments in the description order
@@ -97,11 +102,22 @@ namespace elf_builder
     vector<write_item>    writes;
     size_t                truncation = 0;
     bool                  truncated  = false;
+    bool                  wide       = false; // ELF64.
   };
 
-  inline const uint32_t header_end   (0x1000); // Lowest segment address.
-  inline const uint32_t program_base (0x34);
-  inline const uint32_t program_size (0x20);
+  inline const uint32_t header_end (0x1000); // Lowest segment address.
+
+  inline uint32_t
+  program_base (const description& d)
+  {
+    return d.wide ? 0x40 : 0x34;
+  }
+
+  inline uint32_t
+  program_size (const description& d)
+  {
+    return d.wide ? 0x38 : 0x20;
+  }
 
   inline const uint32_t flag_read (4);
 
@@ -135,34 +151,53 @@ namespace elf_builder
   }
 
   inline void
-  write_program (uint8_t* p,
+  write_program (const description& d,
+                 uint8_t* p,
                  uint32_t type,
                  uint32_t address,
                  uint32_t size,
                  uint32_t flags)
   {
-    store32 (p, type);
-    store32 (p + 4, address);  // p_offset (equals p_vaddr).
-    store32 (p + 8, address);  // p_vaddr
-    store32 (p + 12, address); // p_paddr
-    store32 (p + 16, size);    // p_filesz
-    store32 (p + 20, size);    // p_memsz
-    store32 (p + 24, flags);
-    store32 (p + 28, 0x1000);  // p_align
+    if (d.wide)
+    {
+      store32 (p, type);
+      store32 (p + 4, flags);
+      store64 (p + 8, address);  // p_offset (equals p_vaddr).
+      store64 (p + 16, address); // p_vaddr
+      store64 (p + 24, address); // p_paddr
+      store64 (p + 32, size);    // p_filesz
+      store64 (p + 40, size);    // p_memsz
+      store64 (p + 48, 0x1000);  // p_align
+    }
+    else
+    {
+      store32 (p, type);
+      store32 (p + 4, address);  // p_offset (equals p_vaddr).
+      store32 (p + 8, address);  // p_vaddr
+      store32 (p + 12, address); // p_paddr
+      store32 (p + 16, size);    // p_filesz
+      store32 (p + 20, size);    // p_memsz
+      store32 (p + 24, flags);
+      store32 (p + 28, 0x1000);  // p_align
+    }
   }
 
-  // Write the "zR" and "zPLR" CIEs. Both use code alignment 1, data
-  // alignment -4, and return address register 8 (the GCC values for i386)
-  // and encode FDE pointers as PC-relative sdata4.
+  // Write the "zR" and "zPLR" CIEs. Both use code alignment 1 and encode
+  // FDE pointers as PC-relative sdata4. The data alignment and return
+  // address register are the GCC values (-4 and 8 for i386, -8 and 16 for
+  // x86_64).
   //
   inline void
-  write_cies (uint8_t* p)
+  write_cies (const description& d, uint8_t* p)
   {
+    const uint8_t da (d.wide ? 0x78 : 0x7C);
+    const uint8_t ra (d.wide ? 16 : 8);
+
     const uint8_t zr[] = {
       0x10, 0, 0, 0,     // Length.
       0, 0, 0, 0,        // CIE id.
       1, 'z', 'R', 0,    // Version and augmentation.
-      1, 0x7C, 8,        // Alignment factors and return address register.
+      1, da, ra,         // Alignment factors and return address register.
       1, 0x1B,           // Augmentation data: R.
       0, 0, 0};          // Padding (DW_CFA_nop).
 
@@ -170,7 +205,7 @@ namespace elf_builder
       0x18, 0, 0, 0,
       0, 0, 0, 0,
       1, 'z', 'P', 'L', 'R', 0,
-      1, 0x7C, 8,
+      1, da, ra,
       7, 0x9B, 0, 0, 0, 0, 0x1B, 0x1B, // P (indirect pointer), L, and R.
       0, 0, 0};
 
@@ -239,36 +274,52 @@ namespace elf_builder
     //
     uint32_t pn (static_cast<uint32_t> (d.segments.size ()) + 3);
 
+    uint32_t pb (program_base (d));
+    uint32_t ps (program_size (d));
+
     store32 (p, 0x464C457F);                    // "\x7F" "ELF"
-    p[4] = 1;                                   // ELFCLASS32
     p[5] = 1;                                   // ELFDATA2LSB
     p[6] = 1;                                   // EV_CURRENT
     store16 (p + 16, 3);                        // ET_DYN
-    store16 (p + 18, 3);                        // EM_386
     store32 (p + 20, 1);                        // EV_CURRENT
-    store32 (p + 28, program_base);             // e_phoff
-    store16 (p + 40, 0x34);                     // e_ehsize
-    store16 (p + 42, uint16_t (program_size));  // e_phentsize
-    store16 (p + 44, static_cast<uint16_t> (pn));
 
-    if (program_base + pn * program_size > header_end)
+    if (d.wide)
+    {
+      p[4] = 2;                                 // ELFCLASS64
+      store16 (p + 18, 62);                     // EM_X86_64
+      store64 (p + 32, pb);                     // e_phoff
+      store16 (p + 52, 0x40);                   // e_ehsize
+      store16 (p + 54, static_cast<uint16_t> (ps));
+      store16 (p + 56, static_cast<uint16_t> (pn));
+    }
+    else
+    {
+      p[4] = 1;                                 // ELFCLASS32
+      store16 (p + 18, 3);                      // EM_386
+      store32 (p + 28, pb);                     // e_phoff
+      store16 (p + 40, 0x34);                   // e_ehsize
+      store16 (p + 42, static_cast<uint16_t> (ps));
+      store16 (p + 44, static_cast<uint16_t> (pn));
+    }
+
+    if (pb + pn * ps > header_end)
       throw runtime_error ("too many segments");
 
     // Program headers.
     //
-    uint8_t* h (p + program_base);
+    uint8_t* h (p + pb);
 
-    write_program (h, 1, 0, header_end, flag_read);
-    h += program_size;
+    write_program (d, h, 1, 0, header_end, flag_read);
+    h += ps;
 
     for (const segment_item& s: d.segments)
     {
-      write_program (h, 1, s.address, s.size, s.flags);
-      h += program_size;
+      write_program (d, h, 1, s.address, s.size, s.flags);
+      h += ps;
     }
 
-    write_program (h, 1, u, n - u, flag_read);
-    write_program (h + program_size, 0x6474E550, u, hn, flag_read);
+    write_program (d, h, 1, u, n - u, flag_read);
+    write_program (d, h + ps, 0x6474E550, u, hn, flag_read);
 
     // .eh_frame_hdr.
     //
@@ -281,7 +332,7 @@ namespace elf_builder
 
     // .eh_frame.
     //
-    write_cies (p + f);
+    write_cies (d, p + f);
 
     uint32_t a (f + cie_size + cie_plr_size);
 
@@ -378,7 +429,16 @@ namespace elf_builder
   {
     const string& c (w[0]);
 
-    if (c == "segment")
+    if (c == "class")
+    {
+      arity (w, 1, 1);
+
+      if (w[1] != "32" && w[1] != "64")
+        throw runtime_error ("invalid class '" + w[1] + '\'');
+
+      d.wide = w[1] == "64";
+    }
+    else if (c == "segment")
     {
       arity (w, 3, 3);
       d.segments.push_back (segment_item {segment_flags (w[1]),

@@ -10,14 +10,19 @@
 
 namespace companion
 {
-  // Mapped i386 ELF32 shared object parsing.
+  // Mapped i386 ELF32 and x86_64 ELF64 shared object parsing.
   //
-  // This is the Linux counterpart of pe.hxx. The Linux Steam client is
-  // 32-bit and the only image we parse is the mapped steamclient.so. The
-  // locator needs two things from it: the loadable segments and the binary
-  // search table of the unwind information (.eh_frame_hdr). We parse both
-  // directly from the image bytes so that the locator is a pure function of
-  // these bytes (and can be tested on any host).
+  // This is the Linux counterpart of pe.hxx. The only image we parse is the
+  // mapped steamclient.so, which is i386 in the 32-bit Steam client
+  // (ubuntu12_32/) and x86_64 in the 64-bit one (steamrt64/). The locator
+  // needs two things from it: the loadable segments and the binary search
+  // table of the unwind information (.eh_frame_hdr). We parse both directly
+  // from the image bytes so that the locator is a pure function of these
+  // bytes (and can be tested on any host).
+  //
+  // Image addresses are 32-bit in both classes. The x86_64 steamclient.so
+  // is about 50MB, so a 64-bit image whose segments extend past 4G is not
+  // one we recognize and is rejected.
   //
   // The bytes start at the image load base, so an image address (for
   // example, p_vaddr) is an offset into them. The dynamic linker reserves
@@ -44,11 +49,21 @@ namespace companion
     bool          executable;
   };
 
+  // Image architecture, which determines the class (ELF32 for i386 and
+  // ELF64 for x86_64).
+  //
+  enum class elf_machine: std::uint8_t
+  {
+    i386,
+    x86_64
+  };
+
   // Parsed image.
   //
   struct elf_image
   {
     bytes          data;
+    elf_machine    machine;
     std::uint32_t  header;         // .eh_frame_hdr address or 0 if none.
     std::uint32_t  functions;      // Search table address.
     std::uint32_t  function_count;
@@ -71,8 +86,8 @@ namespace companion
   {
     valid,
     truncated, // Headers extend past the image bytes.
-    ident,     // Missing or non-ELFCLASS32/ELFDATA2LSB identification.
-    machine,   // Object other than an i386 shared object.
+    ident,     // Missing or non-ELFCLASS32/64, ELFDATA2LSB identification.
+    machine,   // Object other than an i386 or x86_64 shared object.
     headers,   // Unsupported or unmapped program headers (see parse_elf()).
     segments,  // Segment outside the image or too many segments.
     functions, // Search table outside a readable segment.
@@ -86,7 +101,7 @@ namespace companion
 
   // Return the image size (that is, the end address of its last loadable
   // segment) calculated from the headers or 0 if they are not the headers of
-  // an i386 shared object.
+  // an i386 or x86_64 shared object.
   //
   // This is used to determine the extent of a loaded image. The dynamic
   // linker maps the headers at the image base, so they can be read before
@@ -134,7 +149,7 @@ namespace companion
   };
 
   // If the code at the specified address is a PC thunk, then set the
-  // register it loads and return true.
+  // register it loads and return true. The image must be i386.
   //
   // Position-independent i386 code has no PC-relative addressing and
   // obtains its own address from the return address pushed by a call (see

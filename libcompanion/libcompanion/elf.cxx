@@ -13,35 +13,78 @@ using namespace std;
 
 namespace companion
 {
-  // ELF header and program header layout (System V ABI and its i386
-  // supplement). Each offset is relative to the structure named by its
-  // prefix.
+  // ELF identification (System V ABI).
   //
   static constexpr uint32_t ident_magic   (0x464C457F); // "\x7F" "ELF"
   static constexpr size_t   ident_class   (4);
   static constexpr size_t   ident_data    (5);
   static constexpr size_t   ident_version (6);
-  static constexpr uint8_t  class_32      (1);
   static constexpr uint8_t  data_lsb      (1);
   static constexpr uint8_t  version_current (1);
 
   static constexpr size_t   header_type       (16);
   static constexpr size_t   header_machine    (18);
-  static constexpr size_t   header_phoff      (28);
-  static constexpr size_t   header_phentsize  (42);
-  static constexpr size_t   header_phnum      (44);
-  static constexpr size_t   header_size       (52);
   static constexpr uint16_t type_dyn          (3);
-  static constexpr uint16_t machine_386       (3);
   static constexpr uint16_t phnum_extended    (0xFFFF); // PN_XNUM
 
+  // ELF header and program header layout of each class (System V ABI and
+  // its i386 and x86_64 supplements). Each offset is relative to the
+  // structure named by its prefix. The address and size fields are a word
+  // (4 bytes in ELF32 and 8 in ELF64), and ELF64 moves the program header
+  // flags next to the type to keep the words aligned.
+  //
+  struct elf_layout
+  {
+    elf_machine machine;
+    uint8_t     ident_class;
+    uint16_t    header_machine;
+    size_t      word_size;
+    size_t      header_phoff;
+    size_t      header_phentsize;
+    size_t      header_phnum;
+    size_t      header_size;
+    size_t      program_offset;
+    size_t      program_vaddr;
+    size_t      program_filesz;
+    size_t      program_memsz;
+    size_t      program_flags;
+    size_t      program_size;
+  };
+
+  // Each row is the machine, the class, e_machine, and the word size
+  // followed by the ELF header offsets (e_phoff, e_phentsize, e_phnum, and
+  // the header size) and the program header offsets (p_offset, p_vaddr,
+  // p_filesz, p_memsz, p_flags, and the header size).
+  //
+  static constexpr elf_layout layouts[] =
+  {
+    {elf_machine::i386,   1, 3,  4, 28, 42, 44, 52, 4, 8,  16, 20, 24, 32},
+    {elf_machine::x86_64, 2, 62, 8, 32, 54, 56, 64, 8, 16, 32, 40, 4,  56}
+  };
+
+  // Return the layout of the machine.
+  //
+  static const elf_layout&
+  layout (elf_machine m) noexcept
+  {
+    for (const elf_layout& l: layouts)
+    {
+      if (l.machine == m)
+        return l;
+    }
+
+    LIBCOMPANION_UNREACHABLE ();
+  }
+
+  // Load the word of the layout's size at p.
+  //
+  static uint64_t
+  load_word (const elf_layout& l, const uint8_t* p) noexcept
+  {
+    return l.word_size == 8 ? load64 (p) : load32 (p);
+  }
+
   static constexpr size_t   program_type   (0);
-  static constexpr size_t   program_offset (4);
-  static constexpr size_t   program_vaddr  (8);
-  static constexpr size_t   program_filesz (16);
-  static constexpr size_t   program_memsz  (20);
-  static constexpr size_t   program_flags  (24);
-  static constexpr size_t   program_size   (32);
 
   static constexpr uint32_t type_load      (1);
   static constexpr uint32_t type_eh_frame  (0x6474E550); // PT_GNU_EH_FRAME
@@ -111,15 +154,15 @@ namespace companion
     return o <= b.size () && b.size () - o >= n;
   }
 
-  // Return the encoded value size or 0 if the encoding is LEB128 or
-  // unknown.
+  // Return the encoded value size given the image word size or 0 if the
+  // encoding is LEB128 or unknown.
   //
   static constexpr size_t
-  encoded_size (uint8_t e) noexcept
+  encoded_size (uint8_t e, size_t w) noexcept
   {
     switch (e & format_mask)
     {
-    case format_absptr: return 4; // ELF32.
+    case format_absptr: return w;
     case format_udata2:
     case format_sdata2: return 2;
     case format_udata4:
@@ -132,67 +175,87 @@ namespace companion
   }
 
   // Return true if the encoding is a direct 32-bit PC-relative pointer. This
-  // is the encoding the linkers use for i386 FDE pointers and the only one
-  // that is independent of the load address. An absolute pointer is
-  // relocated by the dynamic linker to the actual load address and cannot
-  // be resolved from the image bytes.
+  // is the encoding the linkers use for i386 and x86_64 FDE pointers and the
+  // only one that is independent of the load address. An absolute pointer
+  // is relocated by the dynamic linker to the actual load address and
+  // cannot be resolved from the image bytes.
   //
   static constexpr bool
-  relative_pointer (uint8_t e) noexcept
+  relative_pointer (uint8_t e, size_t w) noexcept
   {
     return (e & encoding_indirect) == 0 &&
            (e & apply_mask) == apply_pcrel &&
-           encoded_size (e) == 4;
+           encoded_size (e, w) == 4;
   }
 
-  // Find the program header table of an i386 shared object and verify that
-  // it is mapped at the image base (see parse_elf()). On success, set the
-  // table offset and the number of entries.
+  // Find the program header table of an i386 or x86_64 shared object and
+  // verify that it is mapped at the image base (see parse_elf()). On
+  // success, set the layout, the table offset, and the number of entries.
   //
   static elf_outcome
-  find_program (bytes b, size_t& t, uint16_t& n) noexcept
+  find_program (bytes b,
+                const elf_layout*& l,
+                size_t& t,
+                uint16_t& n) noexcept
   {
-    if (!within (b, 0, header_size))
+    if (!within (b, 0, ident_version + 1))
       return elf_outcome::truncated;
 
     const uint8_t* p (b.data ());
 
     if (load32 (p) != ident_magic ||
-        p[ident_class] != class_32 ||
         p[ident_data] != data_lsb ||
         p[ident_version] != version_current)
       return elf_outcome::ident;
 
+    l = nullptr;
+
+    for (const elf_layout& x: layouts)
+    {
+      if (x.ident_class == p[ident_class])
+        l = &x;
+    }
+
+    if (l == nullptr)
+      return elf_outcome::ident;
+
+    if (!within (b, 0, l->header_size))
+      return elf_outcome::truncated;
+
     if (load16 (p + header_type) != type_dyn ||
-        load16 (p + header_machine) != machine_386)
+        load16 (p + header_machine) != l->header_machine)
       return elf_outcome::machine;
 
-    t = load32 (p + header_phoff);
-    n = load16 (p + header_phnum);
+    uint64_t o (load_word (*l, p + l->header_phoff));
+    n = load16 (p + l->header_phnum);
 
     // PN_XNUM moves the real count into the section headers, which the
     // dynamic linker doesn't map.
     //
-    if (load16 (p + header_phentsize) != program_size ||
+    if (load16 (p + l->header_phentsize) != l->program_size ||
         n == phnum_extended)
       return elf_outcome::headers;
 
-    size_t e (static_cast<size_t> (n) * program_size);
+    // Note that the offset is checked before it is narrowed to size_t,
+    // which is 32-bit on an i386 host.
+    //
+    size_t e (static_cast<size_t> (n) * l->program_size);
 
-    if (!within (b, t, e))
+    if (o > b.size () || !within (b, static_cast<size_t> (o), e))
       return elf_outcome::truncated;
 
+    t = static_cast<size_t> (o);
     e += t;
 
     for (size_t i (0); i != n; ++i)
     {
-      const uint8_t* h (p + t + i * program_size);
+      const uint8_t* h (p + t + i * l->program_size);
 
       if (load32 (h + program_type) == type_load &&
-          load32 (h + program_offset) == 0 &&
-          load32 (h + program_vaddr) == 0 &&
-          load32 (h + program_filesz) >= e &&
-          (load32 (h + program_flags) & flag_read) != 0)
+          load_word (*l, h + l->program_offset) == 0 &&
+          load_word (*l, h + l->program_vaddr) == 0 &&
+          load_word (*l, h + l->program_filesz) >= e &&
+          (load32 (h + l->program_flags) & flag_read) != 0)
         return elf_outcome::valid;
     }
 
@@ -220,28 +283,35 @@ namespace companion
   uint32_t
   elf_image_size (bytes b) noexcept
   {
-    size_t   t;
-    uint16_t n;
+    const elf_layout* l;
+    size_t            t;
+    uint16_t          n;
 
-    if (find_program (b, t, n) != elf_outcome::valid)
+    if (find_program (b, l, t, n) != elf_outcome::valid)
       return 0;
 
-    // Calculate in 64 bits to detect an end past 4G, which is invalid.
+    // Calculate in 64 bits to detect an end past 4G, which is invalid. In
+    // ELF64 the fields themselves can be past 4G, which we reject before
+    // adding them so that the sum cannot wrap.
     //
     uint64_t r (0);
 
     for (size_t i (0); i != n; ++i)
     {
-      const uint8_t* h (b.data () + t + i * program_size);
+      const uint8_t* h (b.data () + t + i * l->program_size);
 
       if (load32 (h + program_type) != type_load)
         continue;
 
-      uint64_t e (uint64_t (load32 (h + program_vaddr)) +
-                  load32 (h + program_memsz));
+      uint64_t va (load_word (*l, h + l->program_vaddr));
+      uint64_t ms (load_word (*l, h + l->program_memsz));
 
-      if (e > r)
-        r = e;
+      if (va > numeric_limits<uint32_t>::max () ||
+          ms > numeric_limits<uint32_t>::max ())
+        return 0;
+
+      if (va + ms > r)
+        r = va + ms;
     }
 
     return r <= numeric_limits<uint32_t>::max ()
@@ -273,6 +343,15 @@ namespace companion
     return find_segment (x, a, n) != nullptr;
   }
 
+  // Return the image word size, which is the size of an absolute pointer in
+  // the unwind information.
+  //
+  static size_t
+  word_size (const elf_image& x) noexcept
+  {
+    return layout (x.machine).word_size;
+  }
+
   // Parse the .eh_frame_hdr at [a, a + n) and set the image search table.
   //
   static elf_outcome
@@ -299,7 +378,7 @@ namespace companion
     // The .eh_frame pointer is used by the unwinder for a linear search
     // fallback. We skip it, which requires its size.
     //
-    size_t fs (fe == encoding_omit ? 0 : encoded_size (fe));
+    size_t fs (fe == encoding_omit ? 0 : encoded_size (fe, word_size (x)));
 
     if ((fe != encoding_omit && fs == 0) ||
         ce != count_encoding ||
@@ -327,9 +406,10 @@ namespace companion
   elf_outcome
   parse_elf (bytes b, elf_image& x) noexcept
   {
-    size_t      t;
-    uint16_t    n;
-    elf_outcome r (find_program (b, t, n));
+    const elf_layout* l;
+    size_t            t;
+    uint16_t          n;
+    elf_outcome       r (find_program (b, l, t, n));
 
     if (r != elf_outcome::valid)
       return r;
@@ -340,6 +420,7 @@ namespace companion
     const uint8_t* p (b.data ());
 
     x.data = b;
+    x.machine = l->machine;
     x.header = 0;
     x.functions = 0;
     x.function_count = 0;
@@ -350,35 +431,47 @@ namespace companion
 
     for (size_t i (0); i != n; ++i)
     {
-      const uint8_t* h (p + t + i * program_size);
+      const uint8_t* h (p + t + i * l->program_size);
       uint32_t       ht (load32 (h + program_type));
+
+      // An ELF64 address or size past 4G is outside the 32-bit image
+      // addresses (see elf.hxx), the same as a segment end past 4G.
+      //
+      uint64_t va (load_word (*l, h + l->program_vaddr));
+      uint64_t ms (load_word (*l, h + l->program_memsz));
+      bool     wide (va > numeric_limits<uint32_t>::max () ||
+                     ms > numeric_limits<uint32_t>::max ());
 
       if (ht == type_eh_frame)
       {
+        if (wide)
+          return elf_outcome::functions;
+
         eh = true;
-        ea = load32 (h + program_vaddr);
-        es = load32 (h + program_memsz);
+        ea = static_cast<uint32_t> (va);
+        es = static_cast<uint32_t> (ms);
         continue;
       }
 
-      uint32_t f (load32 (h + program_flags));
+      uint32_t f (load32 (h + l->program_flags));
 
       if (ht != type_load || (f & flag_read) == 0)
         continue;
 
-      uint32_t va (load32 (h + program_vaddr));
-      uint32_t ms (load32 (h + program_memsz));
-
       // The segment end must also fit into 32 bits so that image address
       // arithmetic never wraps.
       //
-      if (!within (b, va, ms) ||
-          uint64_t (va) + ms > numeric_limits<uint32_t>::max () ||
+      if (wide ||
+          !within (b, static_cast<size_t> (va), static_cast<size_t> (ms)) ||
+          va + ms > numeric_limits<uint32_t>::max () ||
           x.segment_count == elf_segment_capacity)
         return elf_outcome::segments;
 
       x.segments[x.segment_count++] = elf_segment {
-        va, ms, (f & flag_write) != 0, (f & flag_execute) != 0};
+        static_cast<uint32_t> (va),
+        static_cast<uint32_t> (ms),
+        (f & flag_write) != 0,
+        (f & flag_execute) != 0};
     }
 
     // An image without PT_GNU_EH_FRAME is valid and has no functions.
@@ -534,8 +627,8 @@ namespace companion
           //
           uint8_t pe;
           if (!next (c, pe) ||
-              encoded_size (pe) == 0 ||
-              !skip (c, encoded_size (pe)))
+              encoded_size (pe, word_size (x)) == 0 ||
+              !skip (c, encoded_size (pe, word_size (x))))
             return false;
 
           break;
@@ -592,7 +685,7 @@ namespace companion
 
     uint8_t e;
     if (!cie_encoding (x, a - (ci - static_cast<uint32_t> (frame_id)), e) ||
-        !relative_pointer (e))
+        !relative_pointer (e, word_size (x)))
       return false;
 
     // PC-relative arithmetic modulo 2^32, the same as for 32-bit process
@@ -698,6 +791,8 @@ namespace companion
   bool
   pc_thunk (const elf_image& x, uint32_t a, i386_register& r) noexcept
   {
+    LIBCOMPANION_PRE (x.machine == elf_machine::i386);
+
     const elf_segment* s (find_segment (x, a, thunk_size));
 
     if (s == nullptr || !s->executable)

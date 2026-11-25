@@ -332,10 +332,10 @@ cat ../image - <<EOI | $* 1000 1010 >>EOO
 
   : class
   :
-  : Test ELFCLASS64.
+  : Test a class other than ELFCLASS32 and ELFCLASS64.
   :
   cat ../../image - <<EOI | $* >'ident 0'
-    byte 4 02
+    byte 4 03
     EOI
 
   : data
@@ -514,5 +514,80 @@ cat ../image - <<EOI | $* 1000 1010 >>EOO
     segment r d000 1000
     segment r e000 1000
     segment - f000 1000
+    EOI
+}}
+
+: x86_64
+:
+: Test x86_64 ELF64 images. Their program headers are at 40 (headers), 78
+: (code), b0 (data), e8 (unwind), and 120 (PT_GNU_EH_FRAME) and the unwind
+: segment is laid out the same as in ELF32.
+:
+{{
+  +cat <<EOI >=image
+    class 64
+    segment rx 1000 1000
+    segment r 2000 100
+    EOI
+
+  : valid
+  :
+  cat ../image - <<EOI | $* 1000 1010 1200 >>EOO
+    function 1000 1200
+    EOI
+    valid 305c
+    1000 200
+    1000 200
+    0 0
+    EOO
+
+  : personality
+  :
+  cat ../image - <<EOI | $* 1010 >>EOO
+    function 1000 1200 personality
+    EOI
+    valid 3060
+    1000 200
+    EOO
+
+  : machine
+  :
+  : Test ELFCLASS64 with EM_386.
+  :
+  cat ../image - <<EOI | $* >'machine 0'
+    byte 12 03
+    EOI
+
+  : truncated
+  :
+  : Test an image that ends within the ELF64 header.
+  :
+  cat ../image - <<EOI | $* >'truncated 0'
+    truncate 3f
+    EOI
+
+  : program
+  :
+  : Test e_phoff past 4G.
+  :
+  cat ../image - <<EOI | $* >'truncated 0'
+    byte 24 01
+    EOI
+
+  : segment
+  :
+  : Test a code segment address past 4G.
+  :
+  cat ../image - <<EOI | $* >'segments 0'
+    byte 8c 01
+    EOI
+
+  : unwind
+  :
+  : Test a PT_GNU_EH_FRAME size past 4G.
+  :
+  cat ../image - <<EOI | $* >'functions 305c'
+    function 1000 1200
+    byte 14c 01
     EOI
 }}

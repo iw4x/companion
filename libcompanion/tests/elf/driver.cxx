@@ -10,7 +10,7 @@
 // Usage: argv[0] [<address>...]
 //
 // Read the image description from stdin (see common/elf-builder.hxx),
-// build the mapped i386 ELF32 shared object, parse it, and print the result
+// build the mapped ELF shared object, parse it, and print the result
 // in the following format:
 //
 // <outcome> <size>
