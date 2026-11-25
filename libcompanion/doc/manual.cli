@@ -197,8 +197,8 @@ in the next two chapters.
 
 \h#operation-startup|Startup|
 
-Companion starts on a thread of its own as soon as the module is loaded
-into the Steam client. The first thing it does is publish its status with
+Companion starts a thread as soon as the module is loaded into the Steam
+client. The first thing the thread does is publish the status with
 the \c{starting} state (on Linux, once the Steam client library is loaded,
 see \l{#linux-startup Startup}). Publishing the status also makes sure that
 there is a single Companion per Steam client since a second copy of the
@@ -389,8 +389,8 @@ that it actually sent for it and watches the records for changes. On a
 change it rewrites the report again and, if the result differs from what the
 CM server last received, sends it on the report's connection.
 
-When does the resend happen? Companion has no thread of its own in the
-Steam client's networking code, so it resends the report when the client
+When does the resend happen? Companion can't run on the Steam client's
+networking threads when it wants to, so it resends the report when the client
 sends its next frame from the thread that sent the last report. This frame
 can go out on another connection, as it did in our console log. Steam uses
 a single thread per connection, which means that the resend never
@@ -546,13 +546,13 @@ then something else is patching the function and Companion leaves it alone:
 [companion] unable to hook the send function: it changed while hooking
 \
 
-The trampoline gets a page of its own, which is writable while Companion
-fills it and executable afterwards, never both at once. Note also that the
-hook realigns the stack to 16 bytes on entry. The code that GCC generates
-for the i386 System V ABI assumes this alignment and the Steam client's code
-doesn't necessarily preserve it. The x86_64 ABI requires the same alignment
-and the realignment costs next to nothing, so the 64-bit hook does it as
-well.
+Nothing else shares the trampoline's page, which is writable while
+Companion fills it and executable afterwards, never both at once. Note also
+that the hook realigns the stack to 16 bytes on entry. The code that GCC
+generates for the i386 System V ABI assumes this alignment and the Steam
+client's code doesn't necessarily preserve it. The x86_64 ABI requires the
+same alignment and the realignment costs next to nothing, so the 64-bit hook
+does it as well.
 
 \h#linux-lookup|IW4x Lookup|
 
@@ -592,7 +592,7 @@ the reported process. Without the container the \c{wineserver} daemonizes
 and leaves the tree, and so does IW4x. The reported process, Proton's
 \c{steam.exe}, uses the same Wine prefix, which Proton passes to it in the
 \c{WINEPREFIX} environment variable. So if the tree has no record, then
-Companion tries the record of the \c{wineserver} of this prefix. To find this
+Companion tries the record of this prefix's \c{wineserver}. To find this
 \c{wineserver}, it uses the server directory that Wine names after the
 device and inode numbers of the prefix directory, for example:
 
@@ -712,9 +712,9 @@ state.|
 Once the hook is installed, the Steam client executes the module's code, so
 the module stays loaded until the client exits.
 
-IW4x publishes its record in a named file mapping of its own and sets a
-named event after every change to the record, which wakes up Companion's
-record watcher.
+IW4x publishes its record in a named file mapping and sets a named event
+after every change to the record, which wakes up Companion's record
+watcher.
 
 Companion writes its diagnostics to the debugger output, where each line
 starts with \c{[companion64]}. We can view them with a tool such as
