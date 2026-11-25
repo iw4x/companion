@@ -10,8 +10,8 @@
 
 namespace companion
 {
-  // i386 function detours for the Linux Steam client (on Windows MinHook is
-  // used; see hook-win32.cxx).
+  // i386 and x86_64 function detours for the Linux Steam client (on Windows
+  // MinHook is used; see hook-win32.cxx).
   //
   // A detour overwrites the start of a function with a jump to the hook.
   // The hook calls the original function through a trampoline, which
@@ -44,8 +44,26 @@ namespace companion
   // the cold part of this one) are not checked since we assume compilers
   // don't generate such branches into a prologue.
   //
-  // Instructions are decoded with HDE (see minhook/hde32.c). Anything
-  // that HDE or this code does not fully understand is refused.
+  // On x86_64 data can also be addressed relative to the instruction
+  // pointer ([rip + disp32]). Such an instruction is copied with its
+  // displacement adjusted for the trampoline address, which requires the
+  // trampoline to be within the reach of a disp32 (2G) of the operand. The
+  // jump back from the trampoline has the same requirement and so does the
+  // jump to the hook. The module is loaded wherever the dynamic linker sees
+  // fit, so the jump in the function targets a relay next to the trampoline
+  // instead of the hook:
+  //
+  //   jmp qword ptr [rip + 0]
+  //   dq  <hook>
+  //
+  // The caller allocates the trampoline close enough to the function (see
+  // hook-linux.cxx) and we refuse to detour a function whose operand the
+  // trampoline cannot reach. Control transfers are refused the same as on
+  // i386, including the RIP-relative indirect ones.
+  //
+  // Instructions are decoded with HDE (see minhook/hde32.c and
+  // minhook/hde64.c). Anything that HDE or this code does not fully
+  // understand is refused.
   //
 
   // Address in the i386 process. Note that an address in the image is a
@@ -54,10 +72,18 @@ namespace companion
   //
   enum class i386_address: std::uint32_t {};
 
+  // Address in the x86_64 process. Arithmetic wraps modulo 2^64.
+  //
+  enum class x86_64_address: std::uint64_t {};
+
   // Size of jmp rel32, which is used both for the detour and for the jump
   // back from the trampoline.
   //
   inline constexpr std::size_t jump_size (5);
+
+  // Size of the x86_64 relay (jmp qword ptr [rip + 0] and the target).
+  //
+  inline constexpr std::size_t relay_size (14);
 
   // Maximum x86 instruction size.
   //
@@ -90,10 +116,11 @@ namespace companion
   enum class detour_outcome: std::uint8_t
   {
     valid,
-    size,   // Function is smaller than the jump.
-    decode, // Undecodable instruction or instruction past the function end.
-    branch, // Control transfer among the overwritten instructions.
-    entry   // Branch into the overwritten instructions.
+    size,     // Function is smaller than the jump.
+    decode,   // Undecodable instruction or one past the function end.
+    branch,   // Control transfer among the overwritten instructions.
+    distance, // RIP-relative operand or jump target out of reach (x86_64).
+    entry     // Branch into the overwritten instructions.
   };
 
   // Return the outcome name (for example, branch).
@@ -107,7 +134,8 @@ namespace companion
   // hook (see encode_jump()).
   //
   // The function must be as returned by find_function() for its start
-  // address and must be in an executable segment.
+  // address and must be in an executable segment. The image must be of the
+  // address's architecture.
   //
   detour_outcome
   build_trampoline (const elf_image&,
@@ -116,11 +144,34 @@ namespace companion
                     i386_address t,
                     trampoline&) noexcept;
 
+  detour_outcome
+  build_trampoline (const elf_image&,
+                    const elf_function&,
+                    x86_64_address base,
+                    x86_64_address t,
+                    trampoline&) noexcept;
+
   // Encode jmp rel32 located at the from address and targeting the to
-  // address.
+  // address. On x86_64 the target must be within reach (see reachable()).
   //
   void
   encode_jump (i386_address from,
                i386_address to,
                std::uint8_t (&)[jump_size]) noexcept;
+
+  void
+  encode_jump (x86_64_address from,
+               x86_64_address to,
+               std::uint8_t (&)[jump_size]) noexcept;
+
+  // Return true if a rel32 jump located at the from address can target the
+  // to address.
+  //
+  bool
+  reachable (x86_64_address from, x86_64_address to) noexcept;
+
+  // Encode the relay to the to address (see above).
+  //
+  void
+  encode_relay (x86_64_address to, std::uint8_t (&)[relay_size]) noexcept;
 }

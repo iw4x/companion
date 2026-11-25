@@ -31,12 +31,14 @@
 //
 // argv[0] <function> <base> <trampoline>
 // argv[0] --jump <from> <to>
+// argv[0] --jump64 <from> <to>
+// argv[0] --relay <to>
 //
 // In the first form read the image description from stdin (see
-// common/elf-builder.hxx), build the mapped i386 ELF32 shared object, and
-// build the trampoline for the function that starts at <function> given the
-// image load address <base> and the trampoline address <trampoline>. Then
-// print the result in the following format:
+// common/elf-builder.hxx), build the mapped ELF shared object, and build
+// the trampoline for the function that starts at <function> given the image
+// load address <base> and the trampoline address <trampoline> (64-bit for
+// an x86_64 image). Then print the result in the following format:
 //
 // <outcome> [<replaced> <code>...]
 //
@@ -47,8 +49,10 @@
 // the same as the dynamic linker would map it. As a result, reading past
 // the end of a readable segment faults.
 //
-// In the second form encode jmp rel32 from <from> to <to> and print its
-// bytes.
+// In the second form encode the i386 jmp rel32 from <from> to <to> and print
+// its bytes. The third form does the same with x86_64 addresses and prints
+// unreachable if the target is out of reach. The last form encodes the
+// x86_64 relay to <to> and prints its bytes.
 //
 // All the numbers are in hex.
 //
@@ -118,6 +122,29 @@ map_image (const description& d, const buffer& b)
   return bytes (m, n);
 }
 
+// Parse a 64-bit hex number.
+//
+static uint64_t
+hex_number64 (const string& s)
+{
+  size_t             n (0);
+  unsigned long long v (0);
+
+  try
+  {
+    v = stoull (s, &n, 16);
+  }
+  catch (const logic_error&) // invalid_argument, out_of_range
+  {
+    n = 0;
+  }
+
+  if (n == 0 || n != s.size ())
+    throw runtime_error ("invalid number '" + s + '\'');
+
+  return static_cast<uint64_t> (v);
+}
+
 static void
 jump (const char* from, const char* to)
 {
@@ -127,6 +154,35 @@ jump (const char* from, const char* to)
                b);
 
   print (b, jump_size);
+  cout << '\n';
+}
+
+static void
+jump64 (const char* from, const char* to)
+{
+  x86_64_address f {hex_number64 (from)};
+  x86_64_address t {hex_number64 (to)};
+
+  if (!reachable (f, t))
+  {
+    cout << "unreachable\n";
+    return;
+  }
+
+  uint8_t b[jump_size];
+  encode_jump (f, t, b);
+
+  print (b, jump_size);
+  cout << '\n';
+}
+
+static void
+relay (const char* to)
+{
+  uint8_t b[relay_size];
+  encode_relay (x86_64_address (hex_number64 (to)), b);
+
+  print (b, relay_size);
   cout << '\n';
 }
 
@@ -156,11 +212,18 @@ detour (const char* function, const char* base, const char* t)
     throw runtime_error ("no function at " + string (function));
 
   trampoline     r;
-  detour_outcome o (build_trampoline (x,
-                                      f,
-                                      i386_address (hex_number (base)),
-                                      i386_address (hex_number (t)),
-                                      r));
+  detour_outcome o (
+    x.machine == elf_machine::x86_64
+    ? build_trampoline (x,
+                        f,
+                        x86_64_address (hex_number64 (base)),
+                        x86_64_address (hex_number64 (t)),
+                        r)
+    : build_trampoline (x,
+                        f,
+                        i386_address (hex_number (base)),
+                        i386_address (hex_number (t)),
+                        r));
 
   cout << detour_outcome_name (o);
 
@@ -181,6 +244,10 @@ try
 {
   if (argc == 4 && argv[1] == string ("--jump"))
     jump (argv[2], argv[3]);
+  else if (argc == 4 && argv[1] == string ("--jump64"))
+    jump64 (argv[2], argv[3]);
+  else if (argc == 3 && argv[1] == string ("--relay"))
+    relay (argv[2]);
   else if (argc == 4)
     detour (argv[1], argv[2], argv[3]);
   else

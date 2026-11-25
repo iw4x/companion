@@ -316,3 +316,171 @@ cat ../image - <<EOI | $* >'size'
   :
   $* ffffff00 100 >'e9 fb 01 00 00'
 }}
+
+: x86_64
+:
+: By default, the x86_64 function starts at 1000, the image is loaded at
+: 7f0000000000, and the trampoline is 1M above it. With these addresses the
+: jump back from the trampoline at n to the function at n is always e9 fb 0f
+: f0 ff and a [rip + disp32] operand moves by the same distance.
+:
+{{
+  test.arguments = 1000 7f0000000000 7f0000100000
+
+  +cat <<EOI >=image64
+    class 64
+    segment rx 1000 1000
+    EOI
+
+  : valid
+  :
+  : Test the send function prologue (push r15; push r14; push r13).
+  :
+  cat ../image64 - <<EOI | $* >'valid 6 41 57 41 56 41 55 e9 fb 0f f0 ff'
+    function 1000 1010
+    byte 1000 41 57 41 56 41 55 41 54
+    EOI
+
+  : rip
+  :
+  {{
+    : load
+    :
+    : Test mov rax, [rip + 100], which addresses 1107 relative to the image.
+    :
+    cat ../../image64 - <<EOI | $* >'valid 7 48 8b 05 00 11 f0 ff e9 fb 0f f0 ff'
+      function 1000 1010
+      byte 1000 48 8b 05 00 01 00 00 90
+      EOI
+
+    : immediate
+    :
+    : Test cmp dword ptr [rip + 100], 1, whose displacement is followed by
+    : an immediate.
+    :
+    cat ../../image64 - <<EOI | $* >'valid 7 83 3d 00 11 f0 ff 01 e9 fb 0f f0 ff'
+      function 1000 1010
+      byte 1000 83 3d 00 01 00 00 01 90
+      EOI
+
+    : distance
+    :
+    : Test a trampoline 4G above the image, which cannot reach the operand.
+    :
+    test.arguments = 1000 7f0000000000 7f0100000000;
+    cat ../../image64 - <<EOI | $* >'distance'
+      function 1000 1010
+      byte 1000 48 8b 05 00 01 00 00 90
+      EOI
+  }}
+
+  : distance
+  :
+  : Test a trampoline 4G above the image, which cannot jump back.
+  :
+  test.arguments = 1000 7f0000000000 7f0100000000;
+  cat ../image64 - <<EOI | $* >'distance'
+    function 1000 1010
+    byte 1000 41 57 41 56 41 55 41 54
+    EOI
+
+  : branch
+  :
+  {{
+    : jmp
+    :
+    cat ../../image64 - <<EOI | $* >'branch'
+      function 1000 1010
+      byte 1000 e9 00 01 00 00 90 90 90 90 90
+      EOI
+
+    : call
+    :
+    cat ../../image64 - <<EOI | $* >'branch'
+      function 1000 1010
+      byte 1000 e8 00 01 00 00 90 90 90 90 90
+      EOI
+
+    : indirect
+    :
+    : Test jmp qword ptr [rip + 0] (for example, a relay).
+    :
+    cat ../../image64 - <<EOI | $* >'branch'
+      function 1000 1010
+      byte 1000 ff 25 00 00 00 00 90 90 90 90
+      EOI
+
+    : ret
+    :
+    cat ../../image64 - <<EOI | $* >'branch'
+      function 1000 1010
+      byte 1000 31 c0 c3 90 90 90
+      EOI
+  }}
+
+  : decode
+  :
+  : Test an instruction that HDE rejects (lock nop).
+  :
+  cat ../image64 - <<EOI | $* >'decode'
+    function 1000 1010
+    byte 1000 f0 90
+    EOI
+
+  : entry
+  :
+  {{
+    : rel8
+    :
+    cat ../../image64 - <<EOI | $* >'entry'
+      function 1000 1020
+      byte 1000 41 57 41 56 41 55 90 90
+      byte 1010 eb f0
+      EOI
+
+    : first
+    :
+    : Test a branch to the function start, which is accepted.
+    :
+    cat ../../image64 - <<EOI | $* >'valid 6 41 57 41 56 41 55 e9 fb 0f f0 ff'
+      function 1000 1020
+      byte 1000 41 57 41 56 41 55 90 90
+      byte 1010 eb ee
+      EOI
+
+    : rel16
+    :
+    : Test a branch with the operand size prefix, which we refuse.
+    :
+    cat ../../image64 - <<EOI | $* >'decode'
+      function 1000 1020
+      byte 1000 41 57 41 56 41 55 90 90
+      byte 1010 66 e9 ee ff
+      EOI
+  }}
+
+  : jump
+  :
+  {{
+    test.arguments = --jump64
+
+    : forward
+    :
+    $* 7f0000100000 7f0000001000 >'e9 fb 0f f0 ff'
+
+    : limit
+    :
+    : Test the farthest forward target.
+    :
+    $* 7f0000000000 7f0080000004 >'e9 ff ff ff 7f'
+
+    : unreachable
+    :
+    $* 7f0000000000 7f0080000005 >'unreachable'
+  }}
+
+  : relay
+  :
+  test.arguments = --relay 7f0012345678;
+  $* >'ff 25 00 00 00 00 78 56 34 12 00 7f 00 00'
+}}
